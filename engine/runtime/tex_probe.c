@@ -456,7 +456,8 @@ static tex_t make_tex(pool_t *pool, uint64_t off, int format, uint32_t w, uint32
     t.magic = MAGIC('T', 'E', 'X', 0);
     t.d.target = 1, t.d.format = format, t.d.width = w, t.d.height = h, t.d.depth = 1, t.d.levels = levels;
     nvn_tex_layout(&t.d, &t.L);
-    t.pool = pool, t.off = (int64_t)off, t.mem = pool->mem + off, t.serial = serial;
+    t.pool = pool, t.pool_flags = (uint16_t)pool->flags;
+    t.off = (int64_t)off, t.mem = pool->mem + off, t.serial = serial;
     return t;
 }
 
@@ -529,10 +530,10 @@ static int test_textures(pool_t *tpool, pool_t *phys) {
     vk_write_texels(&g, NULL, &all, gl[0], 256, 256 * 64);
     if (read_back(&g, 0, gl, 0, "physical-pool RGBA8 WriteTexels")) return 1;
 
-    // a slot of a finalized texture follows the live texture at the same storage (MNG hle_nvn.c)
+    // A finalized slot follows a live texture of the same format at its storage (vk_texture.c slot_resolve).
     vk_texture_register(5, &b, NULL);
     vk_texture_release(&b);
-    tex_t b2 = make_tex(tpool, 0x40000, 0x25, 16, 12, 1, 4);
+    tex_t b2 = make_tex(tpool, 0x40000, 0x42, 16, 12, 1, 4);
     const VkTexImage *live = vk_texture_get(&b2);
     VkImage live_img = live ? live->image : VK_NULL_HANDLE;
     const VkTexImage *slot = vk_texture_by_id(5, NULL, NULL);
