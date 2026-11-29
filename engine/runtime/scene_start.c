@@ -307,7 +307,8 @@ void scene_start_init(void) {
         return;
     }
     s3 = splat3_addr();
-    if (!s3) {
+    if (!s3 || !s3->request_scene || !s3->boot_plaza_call || !s3->boot_playermake_call ||
+        ((start_plaza || start_lan) && !s3->scene_states)) {
         rt_log("start scene: no main offsets for target %s; start_scene=%s ignored", rt_target.name, v);
         return;
     }

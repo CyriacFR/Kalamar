@@ -155,6 +155,9 @@ not a chosen main ability. That a main ability in the record changes the play wa
 
 ## Start scene
 
+The experimental 12.0.0 target supports scene replacement, including `range`. Its plaza entry-state and LAN lobby-state
+offsets are not ported, so `plaza` and `lobby-lan` are rejected for that target. A completed first-launch save is required.
+
 `start_scene = <value>` (`KLM_START_SCENE`; `KLM_START` overrides it for one launch) picks the scene the game goes
 to after its Boot scene, in place of the plaza with its title screen. It needs a save that finished the first launch
 (`Plaza/IsDoneFirstBootSeq`, which `skip_first_launch` writes); without one the game creates the character as usual.

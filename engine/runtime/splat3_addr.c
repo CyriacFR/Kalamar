@@ -29,6 +29,11 @@ static const Splat3Addr rows[] = {
      .create_dialog = 0x38cc3d0, .join_dialog = 0x38d29b4,
      .gyro_tuning = 0x60c1df8, .gyro_attitude_load = 0x2afb014,
      .pitch_curve = 0x28fba70, .camera_pose = 0x28eb664, .gyro_processor = 0x2afaf6c, .romfs_tag = "b30"},
+    // 12.0.0: the boot function references both scene names and calls the same lifted request function at both
+    // sites. Only scene replacement is verified here. State editing, native mouse hooks and matches remain unset.
+    {.target = "splatoon3-v1200",
+     .boot_choice = 0x375b1fc, .request_scene = 0x3d3c740, .boot_plaza_call = 0x375b330,
+     .boot_playermake_call = 0x375b2e8, .romfs_tag = "c00"},
 };
 
 const Splat3Addr *splat3_addr(void) {

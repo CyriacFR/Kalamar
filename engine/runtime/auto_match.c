@@ -780,7 +780,7 @@ int automatch_rule_names(uint64_t base, char (*names)[8], int cap) {
     char buf[80];
     int n = 0, k = 0;
     const Splat3Addr *sa = splat3_addr();
-    if (!sa) return 0;
+    if (!sa || !sa->rule_names) return 0;
     const char *text = (const char *)(uintptr_t)(base + sa->rule_names);
     for (; n < 79 && mem_guest_readable(base + sa->rule_names + n, 1) && text[n]; n++) buf[n] = text[n];
     buf[n] = 0;
@@ -2835,7 +2835,12 @@ void automatch_init(void) {
     v = cfg_get("SPLAT3_MATCH_LOADOUT");
     if (v && *v && !plat_file_exists(v)) { bad_settings("SPLAT3_MATCH_LOADOUT: %s is not a file", v); return; }
     s3 = splat3_addr();
-    if (!s3) { bad_settings("SPLAT3_MATCH: no main offsets for target %s", rt_target.name); return; }
+    if (!s3 || !s3->scene_states || !s3->pia_browse_done || !s3->net_browse || !s3->save_holder ||
+        !s3->room_commit || !s3->room_screen || !s3->net_versus_out || !s3->net_versus_in ||
+        !s3->net_common_out || !s3->net_common_in || !s3->net_common_in_b || !s3->rule_names) {
+        bad_settings("SPLAT3_MATCH: incomplete main offsets for target %s", rt_target.name);
+        return;
+    }
     main_base = ldr_module(0)->base;
     copy_setting(shots_dir, sizeof shots_dir, "SPLAT3_MATCH_SHOTS");
     copy_setting(host_name, sizeof host_name, "SPLAT3_MATCH_HOST");

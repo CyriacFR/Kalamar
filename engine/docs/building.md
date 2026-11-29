@@ -172,6 +172,24 @@ measure a new profile: [pgo.md](pgo.md).
 
 ## Building Splatoon 3
 
+An experimental `splatoon3-v1200` target recognizes 12.0.0's main, sdk and rtld hashes and provides its spin-wait table.
+The native build passes `--selftest`, `--probe-loader` and `--probe-vkdevice` on Intel Iris Xe.
+A native run with verified merged game data reaches the hub after character creation and the tutorial. Menu input,
+aiming, movement, shooting and wall swimming were exercised; the final tutorial transition included manual input.
+The 12.0.0 scene-request offsets support `KLM_START_SCENE=range` with a profile that finished the first launch. That
+hook and sustained range runs are confirmed. Range rendering, ink painting, aiming, movement, swimming, jumping and
+the gear screen were exercised. These checks cover offline play on Intel Iris Xe, rather than every scene or GPU.
+Free-play plaza state editing, the boot checkpoint, native mouse patches and match offsets remain unported. An online
+lobby entered from the hub reports the expected offline communication error. Memory and renderer probes also pass
+under a workspace-local Khronos validation layer on Intel Iris Xe; gameplay has not been checked under that layer.
+The launcher supports 11.3.0.
+
+For a manual 12.0.0 build, use the commands below with `--target splatoon3-v1200` for the generator and
+`--version splatoon3-v1200` for the builder, and separate input/output folders
+containing your own base game merged with the 12.0.0 update (content version `2818048`). Do not pass that update to
+the 11.3.0 install wizard. A profile that completed the tutorial can enter the test range with
+`KLM_START_SCENE=range`; leave the variable unset for normal startup.
+
 Kalamar's target. The toolchain is the one above, and so are the Python environments (step 1 of "Build") and the
 shader translator (step 4). The game's ExeFS and RomFS are extracted from your own Splatoon 3 files and passed by
 explicit paths, as below; `config.local.toml` is not read.
