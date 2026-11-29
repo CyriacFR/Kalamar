@@ -41,6 +41,7 @@ line, backups), `docs/operator-first-steps.md` (from an empty machine to a serve
 | [Glossary](glossary.md) | the words of this project |
 | [Engine: architecture](../engine/docs/architecture.md) | how the game's code becomes a native program: lifter, host, graphics, toolchain |
 | [Engine: building from source](../engine/docs/building.md) | the toolchain, building with your own files, the checks |
+| [Linux: current support and manual builds](linux.md) | the existing backend, dependencies, manual Splatoon 3 commands, community launcher port and validation limits |
 | [Engine: contributing](../engine/CONTRIBUTING.md) | checks by area, proof and performance measurements for engine changes |
 | [Engine: settings reference](../engine/docs/settings.md) | developer settings, diagnostics, test hooks |
 | [Engine: save profile](../engine/docs/save-profile.md) | the character profile applied to the save, start scenes |

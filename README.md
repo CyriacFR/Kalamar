@@ -89,7 +89,8 @@ portable `Kalamar.exe` or the installer), start it, and let its install wizard a
 `launcher/`). The engine is not built by hand for playing: the launcher's wizard builds the game from your files;
 building the engine yourself is described in [engine/docs/building.md](engine/docs/building.md). Linux: the engine's
 runtime builds and runs there ([engine/docs/building.md](engine/docs/building.md#linux-in-progress), in progress), but
-the launcher and its install wizard do not yet, so there are no Linux build steps for the whole project here.
+the launcher and its install wizard do not yet. [The Linux guide](docs/linux.md) covers the manual engine build,
+its input requirements and validation limits, and links the separate community launcher port.
 
 **Developers.** On Windows with Node.js 24, Rust (stable, MSVC) and Python 3:
 
