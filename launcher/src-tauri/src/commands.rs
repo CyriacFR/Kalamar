@@ -271,9 +271,9 @@ pub fn set_language(state: St, language: String) -> AppResult<ConfigView> {
     Ok(config_view(&state))
 }
 
-/// What "Game language" needs besides the settings file: whether the system fonts of Chinese and Korean are there
-/// (without them the game exits before its first image in those languages), and the game language that "like the
-/// launcher" gives now.
+/// What "Game language" shows besides the settings file: whether the console's system fonts, which Chinese and Korean
+/// use for the few characters the game's own fonts lack, were extracted (optional: the page notes their absence), and
+/// the game language that "like the launcher" gives now.
 #[derive(Serialize)]
 pub struct GameLanguageInfo {
     pub fonts_ok: bool,
@@ -338,11 +338,9 @@ pub fn settings_load(state: St) -> AppResult<SettingsState> {
 #[tauri::command]
 pub fn settings_save(state: St, changes: Vec<Change>) -> AppResult<SettingsState> {
     let root = state.settings_root()?;
-    // Chinese and Korean are refused without the extracted system fonts (the page greys them out; this is the same rule).
+    // A game language must be one of the list; Chinese and Korean are accepted with or without the system fonts.
     if let Some(c) = changes.iter().find(|c| c.key.eq_ignore_ascii_case("lang")) {
-        let ini = settings::read_ini(&install::ini_path(&root));
-        let fonts_ok = gamelang::fonts_present(&gamelang::fonts_dir(&root, &ini, |k| std::env::var(k).ok()));
-        gamelang::check_lang_change(c.value.as_deref(), fonts_ok).map_err(|message| AppError::Validation(vec![FieldError { key: "lang".into(), message }]))?;
+        gamelang::check_lang_change(c.value.as_deref()).map_err(|message| AppError::Validation(vec![FieldError { key: "lang".into(), message }]))?;
     }
     settings::save(&install::ini_path(&root), &Schema::load(&state.data_dir), &changes)
 }

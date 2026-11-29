@@ -459,8 +459,10 @@
 # Developer overlay: a folder with RomFS files and a manifest.tsv (tools/make_romfs_patches.py format). Players put
 # their mods into the mods folder instead ([mods]). Default: none.
 # romfs_mods =
-# Folder with the Switch shared fonts (BFTTF files, tools/extract_fonts.py output), for Chinese and Korean text.
-# Default: shared-fonts next to the executable. KLM_SHARED_FONTS overrides it.
+# Folder with the Switch shared fonts (BFTTF files, tools/extract_fonts.py output). Optional: Splatoon 3 shows all of
+# its text, Chinese and Korean included, with its own fonts, and uses these only for characters those lack, as in some
+# player names (without them such a character shows as ? or a blank). Default: shared-fonts next to the executable.
+# KLM_SHARED_FONTS overrides it.
 # shared_fonts =
 
 [player]

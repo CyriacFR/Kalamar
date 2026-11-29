@@ -213,8 +213,9 @@ the program id in it. The RomFS needs no unpacking: `romfs.bin` with its `index.
 
 The network APIs answer as a console without a connection (`runtime/ov_offline.c`); the host has no DNS, TLS or HTTP
 code. LAN play, off unless `KLM_LAN` is set, gives the game UDP sockets limited to the local subnet or to a relay's
-virtual LAN ([lan-play.md](lan-play.md), [lan-relay-protocol.md](lan-relay-protocol.md)). Without the firmware's shared
-fonts (`tools/extract_fonts.py`) a host TrueType font stands in for them.
+virtual LAN ([lan-play.md](lan-play.md), [lan-relay-protocol.md](lan-relay-protocol.md)). The game draws its text, in
+every language, with the fonts of its RomFS; it asks for the firmware's shared fonts (`tools/extract_fonts.py`) only
+for characters those lack, as in some player names, and without them a host TrueType font stands in for them.
 
 The executable is `splat3.exe` (the target's `exe`). The shader translator is the one of step 4; built outside the
 checkout (`tools\build_xlate.py --out <dir>`), it is named by `KLM_XLATE`. Shaders are translated when a draw first

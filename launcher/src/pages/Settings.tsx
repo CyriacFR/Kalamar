@@ -14,7 +14,7 @@ import { ServerList } from "../servers/ServerList";
 import { LauncherUpdateAbout, useLauncherUpdate } from "../update/LauncherUpdate";
 import { markSeen, SETTINGS_SAVED } from "../install/seen";
 import { DiscordSection } from "./settings/Discord";
-import { GAME_LANGS, currentChoice, gameLangName, launcherToGame, needsFonts, optionDisabled, type GameChoice } from "../gameLang";
+import { GAME_LANGS, currentChoice, gameLangName, launcherToGame, systemFontsNote, type GameChoice } from "../gameLang";
 
 type SectionId = "mouse" | "controls" | "display" | "language" | "servers" | "discord" | "installed" | "lan" | "save" | "advanced" | "about";
 const ORDER: SectionId[] = ["mouse", "controls", "display", "language", "servers", "discord", "installed", "lan", "save", "advanced", "about"];
@@ -138,9 +138,6 @@ function GameLanguage({ iniLang, ready, onPick }: { iniLang: string | undefined;
   const [fonts, setFonts] = useState<boolean | null>(null);
   useEffect(() => { void api.gameLanguageInfo().then((i) => setFonts(i.fonts_ok)).catch(() => setFonts(false)); }, [config?.root, iniLang]);
   const choice = currentChoice(iniLang, config?.game_lang_follow);
-  const fontsOk = fonts !== false;
-  const missingFonts = fonts === false;
-  const needsMissing = missingFonts && choice !== "launcher" && choice !== "windows" && needsFonts(choice);
   const special = (id: "launcher" | "windows", sub: string) => (
     <button key={id} type="button" role="radio" aria-checked={choice === id} className={`lang-opt lang-opt-sub ${choice === id ? "on" : ""}`} onClick={() => onPick(id)}>
       <span className="lang-text"><span className="lang-name">{t(`set.gamelang.${id}`)}</span><span className="lang-sub">{sub}</span></span>
@@ -156,7 +153,7 @@ function GameLanguage({ iniLang, ready, onPick }: { iniLang: string | undefined;
       </div>
       <div className="lang-list" role="radiogroup" aria-labelledby="game-lang-title" data-testid="game-langs">
         {GAME_LANGS.map((l) => {
-          const off = !ready || (optionDisabled(l.code, fontsOk) && choice !== l.code);
+          const off = !ready;
           return (
             <button key={l.code} type="button" role="radio" aria-checked={choice === l.code} disabled={off} lang={l.code} data-game-lang={l.code}
               className={`lang-opt ${choice === l.code ? "on" : ""} ${off ? "off" : ""}`} onClick={() => onPick(l.code)}>
@@ -165,8 +162,7 @@ function GameLanguage({ iniLang, ready, onPick }: { iniLang: string | undefined;
           );
         })}
       </div>
-      {missingFonts && <p className="hint" role="note">{t("set.gamelang.fonts")}</p>}
-      {needsMissing && <p className="hint warn-text" role="alert">{t("set.gamelang.fonts.chosen")}</p>}
+      {systemFontsNote(choice, fonts) && <p className="hint" role="note">{t("set.gamelang.fonts")}</p>}
       {!ready && <p className="hint">{t("set.gamelang.nogame")}</p>}
     </div>
   );

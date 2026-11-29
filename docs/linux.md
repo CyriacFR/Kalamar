@@ -12,15 +12,16 @@ The upstream requests are [Linux support #8](https://github.com/CyriacFR/Kalamar
 
 ## Requirements
 
-- An x86-64 Linux system, a graphical desktop session and a Vulkan 1.3-capable driver. Install the driver for the
-  actual GPU, including the matching Vulkan ICD; development headers alone do not provide a graphics driver.
+- An x86-64 Linux system whose CPU has AVX2 and FMA (the default build; the engine's building notes say how to build
+  for an older CPU), a graphical desktop session and a Vulkan 1.3-capable driver. Install the driver for the actual
+  GPU, including the matching Vulkan ICD; development headers alone do not provide a graphics driver.
 - Linux 6.7 or later for the runtime's asynchronous write tracking. The runtime falls back to reporting untracked
   memory when the required userfaultfd/PAGEMAP_SCAN facilities are unavailable, which can increase upload work.
   Containers and WSL may impose additional restrictions even with a new kernel.
 - Clang, lld, Ninja, a C/C++ development toolchain, pkg-config, Git and Python 3.12 or later with venv/pip support.
 - Development files for Vulkan, SDL3, Opus, libvpx and zstd, plus static libstdc++ for the game's link.
-- The .NET 10 SDK, shaderc and SPIR-V Tools to build/check the native Linux shader translator. The Windows translator
-  executable cannot be used as a native Linux translator.
+- The .NET 10 SDK to build the native Linux shader translator (the Windows translator executable cannot be used).
+  shaderc (`glslc`) and SPIR-V Tools (`spirv-val`) build and check the runtime's own shaders.
 
 For example, Ubuntu 26.04 provides the native compiler and library packages below. These are build dependencies,
 not an installation of the game or a tested full-game configuration. Older distributions may not package SDL3.
@@ -38,14 +39,16 @@ hash-checked header as described there.
 ## Prepare your own inputs
 
 The manual path starts with ExeFS and RomFS already extracted from your own base game merged with your own matching
-update. The upstream target is `splatoon3-v1130` (11.3.0, update content version `2752512`). An unmerged base, another
+update. The upstream target is `splatoon3-v1130` (11.3.0). An unmerged base, another
 update version, or only the base game's ExeFS is not that target. The generator checks the module hashes before
 lifting. Keep all inputs and outputs private and out of commits.
 
 The ExeFS directory must contain `main`, `sdk`, `rtld` and `main.npdm`. The RomFS directory must contain `romfs.bin`
-and its matching `index.json` in the engine's format. See [Building Splatoon 3](../engine/docs/building.md#building-splatoon-3)
-for that input contract. Extraction and update merging are separate from the commands below; this is not a Linux
-replacement for the Windows install wizard.
+and its matching `index.json` in the engine's format: the one the engine's extraction tool (`tools/extract.py`) writes,
+since the build refuses an index that does not record a verified extraction. See
+"Building Splatoon 3" in [the engine's building notes](../engine/docs/building.md) for that input contract. Extraction
+and update merging are separate from the commands below; this is not a Linux replacement for the Windows install
+wizard.
 
 Experimental support for a newer game version must use its own target, matching inputs and work directory. A
 Windows gameplay result does not establish that target's Linux compatibility.
@@ -88,14 +91,12 @@ display variables. A headless shell may have no present-capable Vulkan queue eve
 
 ## What is verified
 
-The documentation update was checked in Ubuntu 26.04 under WSL2 with Python 3.14. The Linux build-tool help commands,
-packaging test, settings check and environment-name check passed. The Vulkan enumeration regression proposed in
-PR #25 also passed with Linux GCC in its separate branch.
-
-A complete Linux compiler/development toolchain was not installed in that environment. The native game, shader
-translator, launcher/AppImage and the installation commands above were not built or executed there. Bare-metal
-Linux, Steam Deck, GPU presentation, controls, audio and gameplay remain unverified by this documentation change.
+Splatoon 3 on Linux has not been verified by the maintainers: nobody has built the native game, the shader
+translator or these commands end to end on Linux for this page. The Linux backend was tested by the engine's
+original project with its own game only (see the engine's Linux notes). Bare-metal Linux, Steam Deck, GPU
+presentation, controls, audio and gameplay are unverified for Splatoon 3, and the package list above was not
+installed from scratch.
 
 For a report, give the distribution, kernel, desktop/session type, GPU/driver, game target and the first failing
-command. Distinguish a missing dependency, failed build, failed Vulkan-device probe and gameplay failure. Follow
-[the reporting rules](../CONTRIBUTING.md); do not attach game files, keys, generated C, saves or game screenshots.
+command. Distinguish a missing dependency, failed build, failed Vulkan-device probe and gameplay failure. Use
+[the bug report form](../SUPPORT.md); do not attach game files, keys, generated C, saves or game screenshots.

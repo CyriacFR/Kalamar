@@ -35,8 +35,9 @@ export function canonicalGameLang(code: string): string {
   return code === "zh-CN" ? "zh-Hans" : code === "zh-TW" ? "zh-Hant" : code;
 }
 
-/** Chinese and Korean read the console's system fonts, extracted apart. */
-export function needsFonts(code: string): boolean {
+/** Chinese and Korean take the few characters the game's own fonts lack (as in some player names) from the console's
+ *  system fonts, extracted apart. They are optional: without them such a character may show as "?" or a blank. */
+export function usesSystemFonts(code: string): boolean {
   return ["zh-Hans", "zh-Hant", "ko"].includes(canonicalGameLang(code));
 }
 
@@ -51,9 +52,10 @@ export function currentChoice(iniLang: string | undefined, follow: string | unde
   return follow === "windows" ? "windows" : "launcher";
 }
 
-/** An option is grayed out when it needs fonts that are not there (the one in use stays selectable). */
-export function optionDisabled(code: string, fontsOk: boolean): boolean {
-  return needsFonts(code) && !fontsOk;
+/** The note about the missing system fonts: shown when the chosen language uses them and they were not extracted
+ *  (`fontsOk` false; null while unknown). No language is greyed out for them. */
+export function systemFontsNote(choice: GameChoice, fontsOk: boolean | null): boolean {
+  return fontsOk === false && choice !== "launcher" && choice !== "windows" && usesSystemFonts(choice);
 }
 
 /** The name of a game language in its own language ("Français"), or the code itself for one we do not list. */

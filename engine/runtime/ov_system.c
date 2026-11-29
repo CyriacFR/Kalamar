@@ -931,11 +931,15 @@ static void ov_pop_open_users(Cpu *c) {
 }
 
 // ==== nn::pl shared fonts (shared_font.c). TotK asks for them only from its font loader, only with Simplified Chinese,
-// Korean or Traditional Chinese text, and only for type 0; tools/extract_fonts.py writes
+// Korean or Traditional Chinese text, and only for type 0. Splatoon 3 draws its own text, Chinese and Korean included,
+// with the fonts of its RomFS, and asks for these at start-up for the characters those fonts lack, as in player names:
+// types 0 to 3 in Chinese, 0, 1, 2 and 4 in Korean, 0 alone in English (seen in its logs). With the host stand-ins
+// (font_stand_in) such a character shows as "?" or as a blank of its width. tools/extract_fonts.py writes
 // them from the user's firmware. Each type is read on first use into guest-visible memory as the BFTTF file the pl
 // shared memory holds; Address is 8 bytes past the file start (after the BFTTF header) and Size the decoded font size,
-// as in MNG. The load state is always Loaded: the game spins until it is, so missing files stop with a named fatal at
-// Address/Size instead of a hang. TOTK_SHARED_FONTS=<dir> overrides <romfs>/../../firmware/shared-fonts.
+// as in MNG. The load state is always Loaded: the game spins until it is, so a missing file stops TotK with a named
+// fatal at Address/Size instead of a hang, and gets another game a stand-in. TOTK_SHARED_FONTS=<dir> overrides
+// <romfs>/../../firmware/shared-fonts.
 #define SHARED_FONT_TYPES 6
 #define BFTTF_MAGIC 0x7f9a0218u
 static const char *const font_files[SHARED_FONT_TYPES] = {
@@ -974,7 +978,9 @@ static const char *font_type_name(int64_t t) { return font_files[t] + 2; }
 // text, where a stand-in would hide that the firmware's fonts are missing): a TrueType font of the host
 // (plat_font_path: the type's script, else a Latin one) in the BFTTF form hardware places in shared memory, big-endian
 // words XORed with the key hardware uses (header word 0 = BFTTF_MAGIC ^ key, word 1 = size ^ key). Glyph shapes and
-// metrics differ from Nintendo's; the firmware's fonts (tools/extract_fonts.py) replace it. NULL when there is none.
+// metrics differ from Nintendo's; the firmware's fonts (tools/extract_fonts.py) replace it. A font collection (.ttc)
+// is passed over, and Windows' Chinese fonts are collections: a Latin font stands in for the Chinese types there.
+// NULL when there is none.
 #define BFTTF_KEY 0x49621806u
 static uint8_t *font_stand_in(int64_t t, uint64_t *len, char *src, size_t n) {
     static const char *const scripts[SHARED_FONT_TYPES] = {"latin", "zh-Hans", "zh-Hans", "zh-Hant", "ko", "latin"};
