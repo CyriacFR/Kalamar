@@ -4,6 +4,9 @@ Kalamar's engine includes an x86-64 Linux backend using SDL3 and Vulkan. The mai
 wizard are still Windows-only. The Windows download does not install a native Linux game. The Linux runtime notes
 inherited from the engine's original project describe TotK tests; they are not Splatoon 3 gameplay certification.
 
+For subsequent native build and runtime test results, including the unresolved WSL software-driver gameplay
+crash, see the [native Linux validation report](linux-validation.md).
+
 The community [coffeecode3d Linux branch](https://github.com/coffeecode3d/Kalamar/tree/linux) has separate launcher,
 installer and AppImage work. See its [Linux guide](https://github.com/coffeecode3d/Kalamar/blob/linux/LINUX.md) for
 that branch's setup. Those changes are not merged into this repository. This guide does not verify its releases.
