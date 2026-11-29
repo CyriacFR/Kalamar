@@ -189,13 +189,28 @@ Splatoon 3 11.3.0 (`splatoon3-v1130`) is built the same way from the base game a
 below with `splatoon3-v1130` and its own work folder. Its `sdk` and `rtld` are the same files; `main` was rebuilt, so
 everything keyed on a `main` offset has a row per build: the spin waits (`recomp/patches-splatoon3-v1130.txt`, from
 `tools/spin_waits.py` on the new `main`), the `--boot` values of `recomp/targets.py`, and the offsets the start scene
-and the automatic match use (`runtime/splat3_addr.c`). 11.3.0's table also has the `mouse_native` and `input_first` sets,
-and its row the gyro tuning and camera offsets of `runtime/mouse_native.c` and the gyro processor of
+and the automatic match use (`runtime/splat3_addr.c`). 11.3.0's table also has the `fps60`, `mouse_native` and
+`input_first` sets, and its row the gyro tuning and camera offsets of `runtime/mouse_native.c` and the gyro processor of
 `runtime/input_first.c`, none carried to 11.2.0. That file also holds the tag the build's RomFS puts in the names of its
 tables and message archives (`b20` for 11.2.0, `b30` for 11.3.0). A later build gets its rows from a known one with
 `tools/port_offsets.py --old <known exefs> --new <new exefs> --code ... --data ... --string ... --patches <known
 table>`: it matches the two builds' code and says for each offset where it went, how it was matched and whether the
 match is certain. Its report holds offsets and counts only.
+
+Splatoon 3 12.0.1 (`splatoon3-v1201`) is built the same way from the base game and the 12.0.1 update, in its own work
+folder. This time `sdk` and `rtld` are other files as well (the game links SDK 22.2.11), so its spin waits come from
+`tools/spin_waits.py` for both modules (`recomp/patches-splatoon3-v1201.txt`), and the `fps60`, `mouse_native` and
+`input_first` sets are 11.3.0's carried to the new sites, with each call of a host function encoded again for the
+patch page, which moved with the larger `main`. Its row of `runtime/splat3_addr.c` holds every offset of 11.3.0's
+row, and the RomFS tag is `c00`. Some of the game's structures the start scene and the automatic match read moved in
+12.0.1 (the scene states' plaza and lobby entries, the save's rule, the match record's player entries, the lobby's
+abandoned flag) and the lobby's states from 11 up are numbered one higher: the row also holds those values, and a
+row without them leaves the feature that needs them off. An offset `tools/port_offsets.py` cannot match with
+certainty is settled by other evidence (callers, vtables, the code that registers a function) or left 0; the comment
+above the rows says which and how. Run on 12.0.1: the probes above, `--boot`, `--probe-services`, the plaza in free
+play and the test range by the start scene, the 60 fps set (the plaza at 45 to 47 frames a second on the PC measured,
+against 22 to 24 with the set switched off, as 11.3.0 there), and scripted matches through a local relay
+([auto-match.md](auto-match.md), "What was verified").
 
 `build_game.py --version <target>` takes any target of `recomp/targets.py`. It writes the target into `modules.c`
 (`rt_target`, `runtime/host.h`): the game family, the program id (GetInfo, save data, the `main.npdm` check of
