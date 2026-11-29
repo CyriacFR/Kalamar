@@ -235,14 +235,46 @@ static int name_has(const char *s, const char *sub) {
     return 0;
 }
 
+static VkResult enumerate_devices(VkInstance instance, uint32_t *count, VkPhysicalDevice **devices) {
+    *count = 0;
+    *devices = NULL;
+    // A hybrid GPU driver can change the list between the count and fill calls.
+    for (int attempt = 0; attempt < 4; attempt++) {
+        uint32_t n = 0;
+        VkResult r = vkEnumeratePhysicalDevices(instance, &n, NULL);
+        if (r != VK_SUCCESS) return r;
+        if (!n) return VK_SUCCESS;
+        VkPhysicalDevice *pd = calloc(n, sizeof *pd);
+        if (!pd) return VK_ERROR_OUT_OF_HOST_MEMORY;
+        r = vkEnumeratePhysicalDevices(instance, &n, pd);
+        if (r == VK_SUCCESS) {
+            for (uint32_t i = 0; i < n; i++) {
+                if (pd[i] == VK_NULL_HANDLE) {
+                    free(pd);
+                    return VK_ERROR_INITIALIZATION_FAILED;
+                }
+            }
+            *count = n;
+            *devices = pd;
+            return VK_SUCCESS;
+        }
+        free(pd);
+        if (r != VK_INCOMPLETE) return r;
+    }
+    return VK_INCOMPLETE;
+}
+
 // First discrete GPU with Vulkan 1.3, the required extensions and a graphics+present queue; TOTK_GPU_INDEX (index) or
 // TOTK_GPU_NAME (case-insensitive part of the name) overrides.
 static int pick_device(void) {
     uint32_t n = 0;
-    vkEnumeratePhysicalDevices(g_vk.instance, &n, NULL);
-    if (!n) { rt_log("vk: no Vulkan device"); return 0; }
-    VkPhysicalDevice *pd = calloc(n, sizeof *pd);
-    vkEnumeratePhysicalDevices(g_vk.instance, &n, pd);
+    VkPhysicalDevice *pd = NULL;
+    VkResult r = enumerate_devices(g_vk.instance, &n, &pd);
+    if (r != VK_SUCCESS) {
+        rt_log("vk: physical device enumeration failed (%d); check the graphics drivers and Vulkan layers", (int)r);
+        return 0;
+    }
+    if (!n) { rt_log("vk: no Vulkan device"); free(pd); return 0; }
     const char *e = cfg_get("TOTK_GPU_INDEX");   // no fixed default: the best device when unset
     int want = e && *e ? atoi(e) : -1;
     const char *name = cfg_get("TOTK_GPU_NAME");
