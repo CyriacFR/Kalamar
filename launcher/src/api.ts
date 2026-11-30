@@ -24,6 +24,15 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 
 export type Labels = Record<string, string>;
 
+export const NEXTENDO_PROVIDER = "nextendo";
+
+export const nextendoApi = {
+  status: () => call<string | null>("nextendo_status"),
+  login: () => call<string>("nextendo_login"),
+  verify: () => call<string>("nextendo_verify"),
+  disconnect: () => call<void>("nextendo_disconnect"),
+};
+
 /** How the launcher found its data folder at this start (`datadir.rs`). */
 export type DataFolder =
   | { kind: "override"; var: string }

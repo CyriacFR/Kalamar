@@ -14,10 +14,11 @@ import { ServerList } from "../servers/ServerList";
 import { LauncherUpdateAbout, useLauncherUpdate } from "../update/LauncherUpdate";
 import { markSeen, SETTINGS_SAVED } from "../install/seen";
 import { DiscordSection } from "./settings/Discord";
+import { NextendoSection } from "./settings/Nextendo";
 import { GAME_LANGS, currentChoice, gameLangName, launcherToGame, systemFontsNote, type GameChoice } from "../gameLang";
 
-type SectionId = "mouse" | "controls" | "display" | "language" | "servers" | "discord" | "installed" | "lan" | "save" | "advanced" | "about";
-const ORDER: SectionId[] = ["mouse", "controls", "display", "language", "servers", "discord", "installed", "lan", "save", "advanced", "about"];
+type SectionId = "mouse" | "controls" | "display" | "language" | "servers" | "nextendo" | "discord" | "installed" | "lan" | "save" | "advanced" | "about";
+const ORDER: SectionId[] = ["mouse", "controls", "display", "language", "servers", "nextendo", "discord", "installed", "lan", "save", "advanced", "about"];
 const ADVANCED_ONLY: SectionId[] = ["lan", "save"];
 /** Sections a build may not have: Discord exists only in a build that names a Discord application. */
 const BUILD_ONLY: SectionId[] = ["discord"];
@@ -378,6 +379,7 @@ export default function Settings({ notify }: { notify: (n: Notice | null) => voi
     body = <div className="set-rows">{rows("save")}</div>;
   } else if (section === "language") body = <Language iniLang={values.lang} ready={!!loaded} onPick={(c) => void pickGameLang(c)} />;
   else if (section === "servers") body = <ServerList />;
+  else if (section === "nextendo") body = <NextendoSection />;
   else if (section === "discord" && config?.discord_available) body = <DiscordSection />;
   else if (section === "installed") body = <Installed />;
   else if (section === "lan") body = <LanSection />;

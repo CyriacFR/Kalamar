@@ -188,7 +188,7 @@ pub fn resolve(r: &dyn Resolver, host: &Host) -> Result<Ipv4Addr, ResolveError> 
     }
 }
 
-/// What the configured servers make visible. With no server the launcher is a neutral tool: offline play only.
+/// What the active provider supports. The built-in provider also appears on fresh installations.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Features {
     pub servers: usize,
@@ -204,10 +204,14 @@ pub struct Features {
 }
 
 pub fn features(servers: &[(String, String)], selected: Option<&str>) -> Features {
+    if servers.is_empty() || selected == Some(crate::online::NEXTENDO) {
+        return Features { servers: servers.len() + 1, private_match: false, ranked: false, friends: false,
+            rankings: false, provider: Some("Nextendo".into()), provider_id: Some(crate::online::NEXTENDO.into()) };
+    }
     let provider = selected.and_then(|id| servers.iter().find(|(i, _)| i == id)).or_else(|| servers.first());
     let any = !servers.is_empty();
     Features {
-        servers: servers.len(),
+        servers: servers.len() + 1,
         private_match: any,
         ranked: any,
         friends: any,
@@ -302,11 +306,15 @@ mod tests {
     #[test]
     fn visibility_rules() {
         let none = features(&[], None);
-        assert_eq!(none.servers, 0);
+        assert_eq!(none.servers, 1);
         assert!(!none.private_match && !none.ranked && !none.friends && !none.rankings);
-        assert!(none.provider.is_none());
+        assert_eq!(none.provider_id.as_deref(), Some(crate::online::NEXTENDO));
         let list = vec![("a1".to_string(), "Alpha".to_string()), ("b2".to_string(), "Bravo".to_string())];
         let f = features(&list, Some("b2"));
+        let nx = features(&list, Some(crate::online::NEXTENDO));
+        assert_eq!(nx.servers, f.servers);
+        assert_eq!(nx.provider_id.as_deref(), Some(crate::online::NEXTENDO));
+        assert!(!nx.private_match);
         assert!(f.private_match && f.ranked && f.friends && f.rankings);
         assert_eq!(f.provider.as_deref(), Some("Bravo"));
         assert_eq!(features(&list, None).provider.as_deref(), Some("Alpha"));

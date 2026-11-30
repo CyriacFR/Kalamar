@@ -20,6 +20,8 @@ import { DiscordPresence } from "./discord/useDiscordPresence";
 const Profile = lazy(() => import("./pages/Profile"));
 const Settings = lazy(() => import("./pages/Settings"));
 const PrivateMatch = lazy(() => import("./match/PrivateMatch"));
+const NextendoService = lazy(() => import("./pages/settings/Nextendo").then(m => ({ default: m.NextendoService })));
+import { NEXTENDO_PROVIDER } from "./api";
 const Wizard = lazy(() => import("./install/Wizard"));
 const CloseDuringInstall = lazy(() => import("./install/CloseDuringInstall").then((m) => ({ default: m.CloseDuringInstall })));
 // Community protocol client (src/community/): loaded when its page is first opened, never at start-up.
@@ -377,7 +379,8 @@ export default function App() {
                 <Suspense fallback={<PageLoading />}>
                   {page === "profile" && <Profile notify={(n) => n && toast(n)} />}
                   {page === "community" && service && <CommunityPage server={service.id} />}
-                  {page === "community" && !service && hasServer && <PrivateMatch />}
+                  {page === "community" && servers?.features.provider_id === NEXTENDO_PROVIDER && <NextendoService />}
+                  {page === "community" && !service && hasServer && servers?.features.provider_id !== NEXTENDO_PROVIDER && <PrivateMatch />}
                   {page === "settings" && <Settings notify={(n) => n && toast(n)} />}
                   {page === "setup" && <Wizard reinstall={!!status?.ready} onExit={() => go("play")} />}
                 </Suspense>

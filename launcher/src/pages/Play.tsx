@@ -13,6 +13,7 @@ import { refusalText } from "../refusal";
 import { IconAlert, IconFriends, IconInstall, IconJoin, IconPlay, IconRelay, IconStop, Mark } from "../icons";
 import { Problem, openLogs } from "../ui";
 import { OfflineExtras, OtherServers, SoloCard, useOnline } from "./play/Online";
+import { NEXTENDO_PROVIDER } from "../api";
 import { populationText } from "../community/population";
 
 // "Game update available" (the wizard's texts stay out of this page's chunk), and the advanced tools.
@@ -289,6 +290,13 @@ export default function Play() {
           <OtherServers online={online} />
           <SoloCard disabled={!ready || live || (installing !== null && !updating) || !!install?.replacing} modeOff={(id) => !modeOn(id)} onLaunch={solo} />
         </>
+      ) : app.servers?.features.provider_id === NEXTENDO_PROVIDER ? (
+        <section className="more-card">
+          <h2 className="more-title">Nextendo</h2>
+          <p>{t("nx.availability")}</p>
+          <button className="btn btn-ghost" onClick={() => go("community")}>{t("set.nav.nextendo")}</button>
+          <button className="btn btn-ghost" onClick={() => go("settings", "servers")}>{t("set.nav.servers")}</button>
+        </section>
       ) : (
         <OfflineExtras />
       )}

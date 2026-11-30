@@ -1359,7 +1359,7 @@ fn servers_view_of(state: &AppState) -> ServersView {
     let store = online::load(&state.data_dir);
     let ids: Vec<(String, String)> = store.servers.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
     ServersView {
-        features: crate::servers::features(&ids, store.selected.as_deref()),
+        features: crate::servers::features(&ids, Some(store.provider_id())),
         servers: store
             .servers
             .iter()
@@ -1374,7 +1374,7 @@ fn servers_view_of(state: &AppState) -> ServersView {
                 selected: store.selected.as_deref() == Some(s.id.as_str()),
             })
             .collect(),
-        selected: store.selected.clone(),
+        selected: Some(store.provider_id().to_string()),
     }
 }
 
@@ -1402,6 +1402,10 @@ pub fn server_remove(state: St, id: String) -> AppResult<ServersView> {
 
 #[tauri::command]
 pub fn server_select(state: St, id: String) -> AppResult<ServersView> {
+    let game = state.game.status();
+    if game.mode.as_deref() == Some("match") && (game.state == RunState::Running || game.restarted) {
+        return Err(AppError::AlreadyRunning);
+    }
     online::select(&state.data_dir, Some(&id))?;
     Ok(servers_view_of(&state))
 }
@@ -1585,6 +1589,7 @@ pub struct MatchCreate {
 /// server of earlier launchers. A host name is resolved now (the code also carries the address as a fallback).
 fn match_relay(state: &AppState) -> AppResult<(Option<String>, std::net::Ipv4Addr, u16)> {
     let store = online::load(&state.data_dir);
+    store.require_community_match()?;
     let server = store.selected.as_deref().and_then(|id| store.servers.iter().find(|s| s.id == id && s.relay.is_some())).or_else(|| store.servers.iter().find(|s| s.relay.is_some()));
     if let Some(s) = server {
         let host = s.relay.clone().unwrap_or_default();
@@ -1666,6 +1671,7 @@ pub struct MatchStart {
 
 #[tauri::command(async)]
 pub fn match_start(app: AppHandle, state: St, request: MatchStart) -> AppResult<MatchRun> {
+    online::load(&state.data_dir).require_community_match()?;
     let mut spec = matchcode::decode(&request.code).map_err(code_error)?;
     // A code from another player chooses the relay the game talks to: never an address a relay
     // cannot have, and an unknown relay only once the player confirmed it.
@@ -1730,6 +1736,7 @@ pub fn match_start(app: AppHandle, state: St, request: MatchStart) -> AppResult<
 pub(crate) fn launch_protocol_match(app: AppHandle, env: Vec<(String, String)>) -> AppResult<GameStatus> {
     use tauri::Manager;
     let state = app.state::<AppState>();
+    online::load(&state.data_dir).require_community_match()?;
     // A match found while an update puts the new executable in place (a few seconds) waits for it rather than failing.
     if let Ok(root) = state.root() {
         for _ in 0..60 {

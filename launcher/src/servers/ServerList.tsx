@@ -2,7 +2,8 @@
 // relay and service addresses and the name check.
 import { useState } from "react";
 import { createPortal } from "react-dom";
-import { serversApi, toAppError, type ServerView } from "../api";
+import { NEXTENDO_PROVIDER, serversApi, toAppError, type ServerView } from "../api";
+import { useI18n } from "../i18n";
 import { proto } from "../community/api";
 import { useApp } from "../ctx";
 import { IconPlus } from "../icons";
@@ -13,6 +14,7 @@ import { useS } from "./texts";
 
 export function ServerList() {
   const { s } = useS();
+  const { t } = useI18n();
   const { servers, reloadServers, advanced } = useApp();
   const [adding, setAdding] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -39,9 +41,16 @@ export function ServerList() {
   };
   return (
     <div className="stack">
-      {list.length === 0 && <p className="empty-line">{s("srv.none")}</p>}
-      {list.length > 0 && (
         <ul className="srv-list">
+          <li className={`srv ${used === NEXTENDO_PROVIDER ? "srv-on" : ""}`}>
+            <div className="srv-main">
+              <div className="grow">
+                <p className="srv-name">Nextendo{used === NEXTENDO_PROVIDER && <span className="srv-used">{s("srv.used")}</span>}</p>
+                <p className="small muted">{t("nx.availability")}</p>
+              </div>
+              {used !== NEXTENDO_PROVIDER && <button className="btn btn-small" disabled={busy} onClick={() => blocked ? setMsg({ ok: false, text: blocked }) : void run(() => choose(NEXTENDO_PROVIDER))}>{s("srv.use")}</button>}
+            </div>
+          </li>
           {list.map((x) => {
             const on = x.id === used;
             return (
@@ -74,7 +83,6 @@ export function ServerList() {
             );
           })}
         </ul>
-      )}
       <div className="row">
         <button className={`btn ${list.length ? "btn-ghost" : ""}`} onClick={() => setAdding(true)}><IconPlus /> {s("srv.add.cta")}</button>
       </div>

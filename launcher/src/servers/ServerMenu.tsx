@@ -10,6 +10,7 @@ import { IconAlert, IconCheck, IconChevron, IconFriends, IconPlus, IconRelay, Ic
 import { AddServerModal } from "./AddServer";
 import { useServerSwitch } from "./switch";
 import { useS } from "./texts";
+import { NEXTENDO_PROVIDER } from "../api";
 
 export function ServerSwitch({ name }: { name: string }) {
   const { s } = useS();
@@ -53,6 +54,11 @@ export function ServerSwitch({ name }: { name: string }) {
       {open && (
         <div className="srv-menu" role="menu" aria-label={s("srv.menu.label")}>
           {blocked && <p className="srv-menu-note" role="status"><IconAlert /> {blocked}</p>}
+          <button type="button" role="menuitemradio" aria-checked={used === NEXTENDO_PROVIDER} className="srv-menu-item"
+            disabled={busy || (!!blocked && used !== NEXTENDO_PROVIDER)} onClick={() => void pick(NEXTENDO_PROVIDER)}>
+            <span className="srv-card-name">Nextendo</span>
+            {used === NEXTENDO_PROVIDER && <IconCheck className="srv-menu-check" aria-label={s("srv.used")} />}
+          </button>
           {list.map((x) => {
             const on = x.id === used;
             const p = peeks.find((y) => y.id === x.id);

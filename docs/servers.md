@@ -1,12 +1,16 @@
 # Adding a community server
 
-Without a server, Kalamar is an offline tool: the Play screen starts the full game, offline, and shows one card
-*Play with others*, whose button *Add a server* opens the dialog described below. Online play — private rooms, queues, friends, rankings, tournaments — is
-provided only by **independent community servers**, run by whoever chooses to, for their own community. No server
-is built in, none is suggested, and none is run by the game's publisher.
+Settings › Servers lists Nextendo and the community servers the player adds. On a fresh install, Nextendo is selected
+and offers account linking. Local play is available immediately. Nextendo private battles require NPLN support in the
+game runtime. Community servers provide their own private rooms, queues, friends, rankings and tournaments.
+Select **Use this server** to switch. The launcher remembers the choice for the next start and preserves existing
+installations' community server selections. The built-in entry requires no discovery request or background connection.
 
 A server shows only what its operator declared: one server may offer 1v1 duels only, another 4v4 queues with ratings,
 another a weekly tournament. The launcher draws what the server describes (as data, never code from the server).
+
+Settings › Nextendo links a player account independently of the list of community servers. It opens the
+system browser for consent, then displays the linked account in the launcher. See [network accesses](../launcher/docs/network-accesses.md).
 
 ## Adding one
 

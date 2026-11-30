@@ -24,6 +24,7 @@ mod cli;
 mod shell;
 mod winutil;
 mod online;
+mod nextendo;
 pub mod loadouts;
 pub mod profile;
 pub mod proto;
@@ -143,6 +144,10 @@ pub fn run() {
             });
         })
         .invoke_handler(traced(tauri::generate_handler![
+            nextendo::nextendo_status,
+            nextendo::nextendo_login,
+            nextendo::nextendo_verify,
+            nextendo::nextendo_disconnect,
             commands::app_info,
             commands::get_config,
             commands::boot,

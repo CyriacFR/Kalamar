@@ -12,8 +12,11 @@ The launcher sends no telemetry. Its network accesses, all of them:
    release API (`api.github.com`, no token or identifier, an ETag), then, for a newer release only, its signed manifest
    and signature from `github.com` (redirected only to GitHub's release-asset hosts). The program itself is downloaded
    only when the player clicks "Update". GitHub sees the IP address. See [releasing.md](releasing.md).
-1. With no community server added: nothing else, the launcher is otherwise offline (the game is played locally;
-   same-network play needs no server).
+1. Settings › Nextendo opens the system browser at `https://nextendo.network/oauth/authorize` when the player
+   chooses to sign in. The native client uses PKCE and a loopback callback, sends the code to
+   `/api/oauth/token`, and reads the account name from `/api/oauth/userinfo`. Verify account renews
+   the session and checks the name again. Opening the panel reads only the local session. Disconnect removes
+   it from this PC. Windows protects the tokens with DPAPI in the launcher's data folder.
 2. For a server the player added: one DNS lookup (system resolver, IPv4 answers only, 6 s timeout) of that server's relay
    host name, at each private match launch, on the "Check the name" button and when a match code naming a host is shown;
    the result ("name → address") is shown to the player and only the last address is kept, for display.

@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const MAX_SERVERS: usize = 64;
+/// Built-in provider, outside the hexadecimal namespace of community server folders.
+pub const NEXTENDO: &str = "nextendo";
 
 /// A community server, described by names (`servers.rs`): its relay (host name or IPv4, UDP port) and the https
 /// address of its community service (the protocol client, `proto/`). Keys of earlier files that are not read any more
@@ -50,6 +52,20 @@ impl Default for Store {
     }
 }
 
+impl Store {
+    pub fn provider_id(&self) -> &str {
+        self.selected.as_deref().or_else(|| self.servers.first().map(|s| s.id.as_str())).unwrap_or(NEXTENDO)
+    }
+
+    pub fn require_community_match(&self) -> AppResult<()> {
+        if self.provider_id() == NEXTENDO {
+            Err(AppError::NotAvailable("Nextendo private battles require NPLN support in the game runtime".into()))
+        } else {
+            Ok(())
+        }
+    }
+}
+
 /// What a caller sends to add or edit a server. `relay` is empty for none.
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct ServerInput {
@@ -84,7 +100,7 @@ pub fn load(data_dir: &Path) -> Store {
         Ok(mut s) => {
             s.servers.retain(|x| valid_id(&x.id));
             s.servers.truncate(MAX_SERVERS);
-            if s.selected.as_ref().is_some_and(|id| !s.servers.iter().any(|x| &x.id == id)) {
+            if s.selected.as_ref().is_some_and(|id| id != NEXTENDO && !s.servers.iter().any(|x| &x.id == id)) {
                 s.selected = None;
             }
             s
@@ -185,6 +201,7 @@ pub fn upsert(data_dir: &Path, input: &ServerInput) -> AppResult<Store> {
 pub fn select(data_dir: &Path, id: Option<&str>) -> AppResult<Store> {
     let mut store = load(data_dir);
     if let Some(id) = id
+        && id != NEXTENDO
         && !store.servers.iter().any(|s| s.id == id)
     {
         return Err(AppError::InvalidInput("unknown server".into()));
@@ -287,6 +304,27 @@ mod tests {
 
     fn input(name: &str, relay: &str) -> ServerInput {
         ServerInput { id: None, name: name.into(), relay: relay.into(), relay_port: None, api: String::new() }
+    }
+
+    #[test]
+    fn nextendo_is_available_offline_and_selection_survives_reopening() {
+        let d = tmp("provider");
+        assert_eq!(load(&d).provider_id(), NEXTENDO);
+        assert!(load(&d).require_community_match().is_err());
+        assert!(!store_path(&d).exists());
+        let custom = upsert(&d, &input("Local", "127.0.0.1")).unwrap().servers[0].id.clone();
+        select(&d, Some(NEXTENDO)).unwrap();
+        assert_eq!(load(&d).provider_id(), NEXTENDO);
+        assert_eq!(load(&d).servers.len(), 1);
+        assert!(remove(&d, NEXTENDO).is_err());
+        select(&d, Some(&custom)).unwrap();
+        assert_eq!(load(&d).provider_id(), custom);
+        assert!(load(&d).require_community_match().is_ok());
+        let legacy = select(&d, None).unwrap();
+        assert_eq!(legacy.provider_id(), custom);
+        remove(&d, &custom).unwrap();
+        assert_eq!(load(&d).provider_id(), NEXTENDO);
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
