@@ -5,7 +5,7 @@
 // texts are data, set as text.
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { ServerView, ServersView } from "../../api";
+import { NEXTENDO_PROVIDER, type ServerView, type ServersView } from "../../api";
 import { useApp } from "../../ctx";
 import { useI18n } from "../../i18n";
 import { lookup } from "../../locales";
@@ -53,6 +53,7 @@ const PILLS: [string[], string][] = [
 
 /** The server the Play page puts first: the one in use (its community page), else the selected one, else the first. */
 export function heroServer(v: ServersView | null): ServerView | null {
+  if (v?.features.provider_id === NEXTENDO_PROVIDER) return null;
   const list = v?.servers ?? [];
   return list.find((s) => s.id === v?.features.provider_id) ?? list.find((s) => s.selected) ?? list[0] ?? null;
 }
@@ -62,7 +63,8 @@ export function useOnline(): OnlineView | null {
   const { lang, t } = useI18n();
   const live = useLive();
   const hero = heroServer(servers);
-  const anyService = (servers?.servers ?? []).some((s) => !!s.api);
+  const nextendo = servers?.features.provider_id === NEXTENDO_PROVIDER;
+  const anyService = !nextendo && (servers?.servers ?? []).some((s) => !!s.api);
   const [peeks, setPeeks] = useState<Peek[] | null>(null);
   const loggedNow = live.overview?.session.logged_in;
   useEffect(() => {
@@ -74,7 +76,7 @@ export function useOnline(): OnlineView | null {
   // The servers that declare their population: the main one by its live meta when the Community page has it, the
   // others by what this computer kept of theirs.
   const declares = (id: string) => ((live.server === id ? live.overview?.check?.features : null) ?? peeks?.find((p) => p.id === id)?.features ?? []).includes("population");
-  const pop = usePopulation((servers?.servers ?? []).filter((x) => x.api && declares(x.id)).map((x) => x.id));
+  const pop = usePopulation((nextendo ? [] : servers?.servers ?? []).filter((x) => x.api && declares(x.id)).map((x) => x.id));
   if (!hero) return null;
 
   const service = !!hero.api;

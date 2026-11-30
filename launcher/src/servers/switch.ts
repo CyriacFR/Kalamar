@@ -2,7 +2,7 @@
 // way every place does it (the Play page's cards, the Community page's menu, Settings > Servers). Refused, with one
 // sentence, while the player is in a room, a search or a match of the current server.
 import { useCallback } from "react";
-import { serversApi, type GameStatus } from "../api";
+import { NEXTENDO_PROVIDER, serversApi, type GameStatus } from "../api";
 import { useApp } from "../ctx";
 import { proto } from "../community/api";
 import { useLive, type Live } from "../community/store";
@@ -35,7 +35,7 @@ export function useServerSwitch() {
   const choose = useCallback(async (id: string): Promise<boolean> => {
     if (id === used) return true;
     if (blocked) return false;
-    if (used) await proto.disconnect(used).catch(() => {});
+    if (used && used !== NEXTENDO_PROVIDER) await proto.disconnect(used).catch(() => {});
     await serversApi.select(id);
     await reloadServers();
     return true;

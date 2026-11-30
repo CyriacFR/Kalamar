@@ -144,7 +144,7 @@ pub async fn login(client: &Client, provider: &Value, open: &(dyn Fn(&str) -> Re
     client.accept_session(&r.body, id)
 }
 
-async fn wait_code(listener: &TcpListener, path: &str, state: &str) -> Result<String, String> {
+pub(crate) async fn wait_code(listener: &TcpListener, path: &str, state: &str) -> Result<String, String> {
     loop {
         let (mut sock, _) = listener.accept().await.map_err(|e| e.to_string())?;
         let mut buf = vec![0u8; 8192];

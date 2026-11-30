@@ -162,11 +162,15 @@ const SRV: Record<string, any> = {
 };
 const SERVER_LIST: any[] = S.server === "service" ? [SRV.main] : S.server === "relay" ? [SRV.relay] : S.server === "multi" ? [SRV.main, SRV.north, SRV.relay] : [];
 let selectedId: string | null = SERVER_LIST[0]?.id ?? null;
+let nextendoAccount: string | null = null;
 function serversView(): any {
   const list = SERVER_LIST.map((s) => ({ ...s, selected: s.id === selectedId }));
+  if (selectedId === "nextendo" || !list.length) {
+    return { servers: list, selected: "nextendo", features: { servers: list.length + 1, private_match: false, ranked: false, friends: false, rankings: false, provider: "Nextendo", provider_id: "nextendo" } };
+  }
   const sel = list.find((s) => s.selected) ?? null;
   const any = list.length > 0;
-  return { servers: list, selected: sel?.id ?? null, features: { servers: list.length, private_match: any, ranked: any, friends: any, rankings: any, provider: sel?.name ?? null, provider_id: sel?.id ?? null } };
+  return { servers: list, selected: sel?.id ?? null, features: { servers: list.length + 1, private_match: any, ranked: any, friends: any, rankings: any, provider: sel?.name ?? null, provider_id: sel?.id ?? null } };
 }
 /** What this computer knows of each server with a service, without a request (proto_peek). */
 function peek(): any[] {
@@ -718,6 +722,10 @@ export async function handle(cmd: string, args: any): Promise<any> {
     case "loadouts_delete": presets = presets.filter((p) => p.name.toLowerCase() !== String(args.name).toLowerCase()); return presets;
     case "gamedata_icon_cache": return { files: 1832, bytes: 61_000_000, warming: false, dir: "C:\\Users\\user\\AppData\\Roaming\\dev.kalamar.launcher\\icons" };
     case "servers_view": return serversView();
+    case "nextendo_status": return nextendoAccount;
+    case "nextendo_login": nextendoAccount = "Mira"; return nextendoAccount;
+    case "nextendo_verify": if (!nextendoAccount) throw "expired"; return nextendoAccount;
+    case "nextendo_disconnect": nextendoAccount = null; return;
     case "server_select": selectedId = args.id; return serversView();
     case "server_remove": case "server_add_line": case "server_card_import": return serversView();
     case "proto_peek": return peek();
