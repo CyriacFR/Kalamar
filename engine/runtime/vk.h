@@ -1,6 +1,10 @@
 // Vulkan-internal header of the graphics layer. Host code only; the guest never sees it.
 #pragma once
 #include <vulkan/vulkan.h>
+#include "vk_api.h"
+#ifdef KLM_VK12
+#define VMA_VULKAN_VERSION 1002000
+#endif
 #include <stdint.h>
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wnullability-completeness"
@@ -727,6 +731,9 @@ void vk_pipeline_shutdown(void);           // waits for background builds, saves
 int vk_pipeline_selftest(void);            // one graphics and one compute pipeline from census shaders; 0 on success
 
 #include "vk_rec.h"   // last: its macros route the vkCmd* calls of every file that includes vk.h
+#ifdef KLM_VK12
+#include "vk12_dispatch.h"
+#endif
 
 // AMD FidelityFX upscaler provider (vk_fsr4.c): FSR 4.x / 3.1.x on the present path. init loads the provider when
 // KLM_UPSCALER=fsr4 and the library is present; ready says a context exists.
