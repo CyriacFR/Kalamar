@@ -43,6 +43,7 @@ void vk_caps_driver(VkPhysicalDevice p) {
     // AMD split RDNA 1 and 2 off into a driver branch of their own; its driverInfo reads
     // "26.10.1 (AMD proprietary shader compiler)" where the RDNA 3 and 4 driver names LLPC.
     vk_caps.amd_sc = drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && strstr(drv.driverInfo, "shader compiler");
+    vk_caps.llvmpipe = drv.driverID == VK_DRIVER_ID_MESA_LLVMPIPE;
 #ifdef _WIN32
     vk_caps.amd_win = drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY;   // both branches: RDNA 1 and 2, RDNA 3 and 4
 #endif
