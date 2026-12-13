@@ -78,6 +78,7 @@ static const struct { const char *name; int bit; } script_buttons[] = {
 static ScriptEv *script_ev;
 static int script_n, script_state;   // 0 not loaded, 1 loaded
 static int script_mixed;             // the script has timed lines: its untimed ones end where the world clock starts
+static int script_file_count;        // live and injected events are appended after the replay
 static int32_t script_mouse[2];      // one-shot raw counts, consumed by the camera hook; under lock
 
 static int script_cap;
@@ -139,6 +140,7 @@ static void script_load(void) {
         script_mixed |= e.timed;
     }
     fclose(f);
+    script_file_count = script_n;
     rt_log("input: script %s, %d events", path, script_n);
 }
 
@@ -286,7 +288,7 @@ static void script_apply(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
     int64_t w = frame_step_world_us();
     for (int i = 0; i < script_n; i++) {
         ScriptEv *e = &script_ev[i];
-        if (e->timed ? w < 0 : script_mixed && w >= 0) continue;
+        if (e->timed ? w < 0 : script_mixed && i < script_file_count && w >= 0) continue;
         uint64_t now = e->timed ? (uint64_t)w : tick;
         if (now < e->at || (now >= e->at + e->hold && (e->logged || !e->timed))) continue;
         if (e->stick == 3 && e->logged) continue;
