@@ -13,6 +13,22 @@ The helper reduces the released texture cache to 16 MiB and requests lower resol
 with resolution patches. It reports peak charged memory when available. Dedicated VRAM, desktop
 and WSL overhead have separate budgets. Shared pages can be charged to a different scope.
 
+The helper defaults to one shader translator, one prewarm worker and one library builder.
+Explicit worker settings take precedence. To try handheld mode with a 1280x720 window and
+check whether the game can run without swap, use a disposable profile and run
+
+```sh
+python3 tools/linux_low_memory.py --handheld --no-swap /path/to/splat3 --profile /path/to/test-profile
+```
+
+Both options are independent. The window size does not guarantee a particular render resolution.
+With `--no-swap`, the helper checks the scope's swap limit and current usage before launch.
+Linux may terminate the game if it cannot reclaim enough memory.
+
+The helper samples RAM and swap together about once per second for the whole scope, including
+child processes. Short spikes can fall between samples. The separate RAM and swap peaks can
+occur at different times, so adding them can overstate the simultaneous footprint.
+
 For diagnostics without a compatible GPU, a trusted local Mesa installation can render on the CPU.
 On Ubuntu x86-64 with the Vulkan loader and Mesa Vulkan drivers installed, prepare a private directory
 from matching distribution packages. LLVM and other shared dependencies must remain available.
