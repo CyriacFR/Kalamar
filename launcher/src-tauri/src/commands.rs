@@ -271,9 +271,9 @@ pub fn set_language(state: St, language: String) -> AppResult<ConfigView> {
     Ok(config_view(&state))
 }
 
-/// What "Game language" needs besides the settings file: whether the system fonts of Chinese and Korean are there
-/// (without them the game exits before its first image in those languages), and the game language that "like the
-/// launcher" gives now.
+/// What "Game language" shows besides the settings file: whether the console's system fonts, which Chinese and Korean
+/// use for the few characters the game's own fonts lack, were extracted (optional: the page notes their absence), and
+/// the game language that "like the launcher" gives now.
 #[derive(Serialize)]
 pub struct GameLanguageInfo {
     pub fonts_ok: bool,
@@ -338,11 +338,9 @@ pub fn settings_load(state: St) -> AppResult<SettingsState> {
 #[tauri::command]
 pub fn settings_save(state: St, changes: Vec<Change>) -> AppResult<SettingsState> {
     let root = state.settings_root()?;
-    // Chinese and Korean are refused without the extracted system fonts (the page greys them out; this is the same rule).
+    // A game language must be one of the list; Chinese and Korean are accepted with or without the system fonts.
     if let Some(c) = changes.iter().find(|c| c.key.eq_ignore_ascii_case("lang")) {
-        let ini = settings::read_ini(&install::ini_path(&root));
-        let fonts_ok = gamelang::fonts_present(&gamelang::fonts_dir(&root, &ini, |k| std::env::var(k).ok()));
-        gamelang::check_lang_change(c.value.as_deref(), fonts_ok).map_err(|message| AppError::Validation(vec![FieldError { key: "lang".into(), message }]))?;
+        gamelang::check_lang_change(c.value.as_deref()).map_err(|message| AppError::Validation(vec![FieldError { key: "lang".into(), message }]))?;
     }
     settings::save(&install::ini_path(&root), &Schema::load(&state.data_dir), &changes)
 }
@@ -542,6 +540,8 @@ fn mode_env(state: &AppState, mode: &str, slot: Slot) -> AppResult<Vec<(String, 
                 if !cfg.lan_enabled {
                     return Err(AppError::FeatureDisabled("lan".into()));
                 }
+                // Played with other players' games, like a private match: the game this launcher builds only.
+                current_game_only(state)?;
                 let mut req = lan_request_from_prefs(&cfg.lan);
                 if slot == Slot::Second && req.mode == lan::LanMode::Lan {
                     req.lan_address = SECOND_LAN_ADDRESS.into();
@@ -1496,9 +1496,23 @@ fn code_error(e: matchcode::CodeError) -> AppError {
         matchcode::CodeError::UnsupportedVersion(v) => format!("{}:{v}", e.id()),
         matchcode::CodeError::BadCharacter(c) => format!("{}:{c}", e.id()),
         matchcode::CodeError::Field(f) => format!("{}:{f}", e.id()),
+        // The game version the code was made for; for an older Kalamar's code, the one this launcher needs.
+        matchcode::CodeError::OtherGame(v) => format!("{}:{v}", e.id()),
+        matchcode::CodeError::OldLauncher(_) => format!("{}:{}", e.id(), crate::installer::gamever::CURRENT.display),
         other => other.id().to_string(),
     };
     AppError::Validation(vec![FieldError { key: "code".into(), message }])
+}
+
+/// A private match is played with the game this launcher builds: a game folder of another version (before its game
+/// update) neither hosts nor joins one, as it takes part in no match of a community server either
+/// (`installer::gamever::is_outdated_root`, `GameHost::game_outdated`).
+fn current_game_only(state: &AppState) -> AppResult<()> {
+    let Ok(root) = state.root() else { return Ok(()) };
+    match crate::installer::gamever::folder_version(&root).filter(|_| crate::installer::gamever::is_outdated_root(&root)) {
+        Some(v) => Err(AppError::GameVersion(v)),
+        None => Ok(()),
+    }
 }
 
 fn plan_of(state: &AppState, spec: matchcode::MatchSpec) -> AppResult<MatchPlan> {
@@ -1603,6 +1617,7 @@ fn match_relay(state: &AppState) -> AppResult<(Option<String>, std::net::Ipv4Add
 /// A new private match hosted by this player: fresh room, the community server's relay, the profile name as nickname.
 #[tauri::command(async)]
 pub fn match_create(state: St, request: MatchCreate) -> AppResult<MatchPlan> {
+    current_game_only(&state)?;
     let (relay_host, ip, port) = match_relay(&state)?;
     let name = profile::load_profile(&state.data_dir).name.trim().to_string();
     let named = relay_host.is_some();
@@ -1668,6 +1683,7 @@ pub struct MatchStart {
 
 #[tauri::command(async)]
 pub fn match_start(app: AppHandle, state: St, request: MatchStart) -> AppResult<MatchRun> {
+    current_game_only(&state)?;
     let mut spec = matchcode::decode(&request.code).map_err(code_error)?;
     // A code from another player chooses the relay the game talks to: never an address a relay
     // cannot have, and an unknown relay only once the player confirmed it.
@@ -2162,11 +2178,7 @@ pub fn start_install(app: &AppHandle, state: &AppState, request: InstallRequest)
         // A new folder replaces a game configured elsewhere: its settings file comes along when the new one has none
         // (what the player set during this installation is already in the new one and stays).
         if let Some(old) = before.root.as_deref().map(PathBuf::from).filter(|o| !o.as_os_str().eq_ignore_ascii_case(root.as_os_str())) {
-            let (from, to) = (install::ini_path(&old), install::ini_path(root));
-            if from.is_file() && !to.exists() {
-                let _ = std::fs::create_dir_all(root.join("build"));
-                let _ = std::fs::copy(&from, root.join("build").join(from.file_name().unwrap_or_default()));
-            }
+            install::carry_settings(&old, root);
         }
         // An install made by the pre-release installer: its launcher kept its data in <install>\launcher-data (Jouer.cmd). Copy it
         // once (never move, never overwrite), so the profile and settings follow the player.
@@ -2525,7 +2537,10 @@ mod tests {
             e => panic!("{e:?}"),
         };
         assert_eq!(msg(code_error(matchcode::CodeError::Checksum)), "code=checksum");
-        assert_eq!(msg(code_error(matchcode::CodeError::UnsupportedVersion(3))), "code=version:3");
+        assert_eq!(msg(code_error(matchcode::CodeError::UnsupportedVersion(5))), "code=version:5");
+        // A code of another game version names it; an older Kalamar's code names the version this launcher needs.
+        assert_eq!(msg(code_error(matchcode::CodeError::OtherGame("13.0.0".into()))), "code=other_game:13.0.0");
+        assert_eq!(msg(code_error(matchcode::decode("KLM1-AHFSA-6JHZD").unwrap_err())), format!("code=old_launcher:{}", crate::installer::gamever::CURRENT.display));
         // A server is required before a match can be created.
         let mut cfg = LauncherConfig::default();
         assert_eq!(msg(match_server(&cfg).unwrap_err()), "match_server=empty");

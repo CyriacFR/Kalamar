@@ -177,9 +177,12 @@ totk.ini.example, VERSION  the default ini; the release string (the repository's
 
 ## Switch system fonts
 
-Simplified Chinese, Traditional Chinese and Korean text needs the Switch system fonts (`0-standard.bfttf` and the other
-nn::pl shared fonts). The game does not ship them. Without them it exits before its first frame in those languages
-(`rt_fatal` in `runtime/ov_system.c`). Supply them from your own console, in either way:
+TotK's Simplified Chinese, Traditional Chinese and Korean text needs the Switch system fonts (`0-standard.bfttf` and
+the other nn::pl shared fonts). The game does not ship them. Without them TotK exits before its first frame in those
+languages (`rt_fatal` in `runtime/ov_system.c`). *Splatoon 3* does not need them: it draws all of its text, Chinese and
+Korean included, with fonts of its own, and asks for the system fonts only for the characters those lack, as in some
+player names. Without them a host font stands in (`font_stand_in`, the same file) and such a character shows as `?` or
+a blank. Supply them from your own console, in either way:
 
 - Give the setup the firmware folder (`--firmware DIR`, or the window's firmware field); the Fonts step extracts them to
   `shared-fonts/` in the install folder.

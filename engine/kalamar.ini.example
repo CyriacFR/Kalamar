@@ -30,7 +30,7 @@
 # draws the frame instead of a whole frame earlier (12 ms less at 60 fps). 0 reads them early again. Takes effect at
 # once; has no effect with frame_queue = 1.
 # late_input = 1
-# Input first (Splatoon 3 11.3.0): the game reads the mouse, the keys and the controller before it runs the frame's
+# Input first (Splatoon 3 11.3.0 and 12.0.1): the game reads the mouse, the keys and the controller before it runs the frame's
 # logic instead of after it, so the next picture on screen shows them: one frame (16.7 ms at 60 fps) less between the
 # input and the screen. Each frame still reads the input once and runs its logic once; only their order changes. 0
 # keeps the game's order. Takes effect at once.
@@ -396,7 +396,7 @@
 # controller as it is). Levelling turns the camera's pitch by as much at the next vertical move. Key names as in the bind_
 # lines below.
 # mouse_gyro_recenter_key = none
-# Native mouse aiming (Splatoon 3 11.3.0): while the mouse is the gyro, the game's own smoothing of a controller's motion
+# Native mouse aiming (Splatoon 3 11.3.0 and 12.0.1): while the mouse is the gyro, the game's own smoothing of a controller's motion
 # is off, so each frame's mouse movement reaches the aim whole in that frame, up and down as well as sideways, and a turn
 # back the other way is not eased in (measured: without it the pitch reached 90% of a step about ten frames late). The
 # pitch also turns by the yaw's own degrees per count over its whole range, where the game's tilt curve made it slower
@@ -459,8 +459,10 @@
 # Developer overlay: a folder with RomFS files and a manifest.tsv (tools/make_romfs_patches.py format). Players put
 # their mods into the mods folder instead ([mods]). Default: none.
 # romfs_mods =
-# Folder with the Switch shared fonts (BFTTF files, tools/extract_fonts.py output), for Chinese and Korean text.
-# Default: shared-fonts next to the executable. KLM_SHARED_FONTS overrides it.
+# Folder with the Switch shared fonts (BFTTF files, tools/extract_fonts.py output). Optional: Splatoon 3 shows all of
+# its text, Chinese and Korean included, with its own fonts, and uses these only for characters those lack, as in some
+# player names (without them such a character shows as ? or a blank). Default: shared-fonts next to the executable.
+# KLM_SHARED_FONTS overrides it.
 # shared_fonts =
 
 [player]

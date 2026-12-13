@@ -6,8 +6,11 @@
 //! `TOTK_LANG` to the launcher's language; with "like Windows" it removes any inherited `TOTK_LANG` instead. An
 //! explicit `lang` in the file (set here, or by the player in the game's own menu or by hand) is never touched.
 //!
-//! Chinese and Korean need the system fonts extracted from the console firmware (`shared_fonts`): without them these
-//! three languages are not offered.
+//! Every language is offered. The game draws all of its text, Chinese and Korean included, with its own fonts; in
+//! Chinese and Korean it takes the few characters those lack (as in some player names) from the console's system
+//! fonts (`shared_fonts`), which the launcher never ships: the player extracts them from the firmware. Without them
+//! the runtime puts a Windows font in their place and such a character may show as "?" or a blank, so the page only
+//! notes that they are missing.
 
 use crate::ini::IniDoc;
 use std::path::{Path, PathBuf};
@@ -51,8 +54,10 @@ pub fn canonical(code: &str) -> &str {
     }
 }
 
-/// Whether a game language reads the extracted system fonts.
-pub fn needs_fonts(code: &str) -> bool {
+/// Whether a game language takes characters from the console's system fonts (optional: see the module's comment);
+/// the page's `usesSystemFonts` (`src/gameLang.ts`) is the same rule.
+#[cfg(test)]
+fn uses_system_fonts(code: &str) -> bool {
     matches!(canonical(code), "zh-Hans" | "zh-Hant" | "ko")
 }
 
@@ -62,16 +67,12 @@ fn is_choice(choice: &str) -> bool {
     choice == FOLLOW_LAUNCHER || choice == FOLLOW_WINDOWS || GAME_LANGS.contains(&canonical(choice))
 }
 
-/// The check of a `lang` written to the settings file: a language of the list (or an alias), and for Chinese and
-/// Korean the extracted system fonts must be there (the game would close before its first image). `None` or an empty
-/// value removes the setting and is always fine.
-pub fn check_lang_change(value: Option<&str>, fonts_ok: bool) -> Result<(), String> {
+/// The check of a `lang` written to the settings file: a language of the list (or an alias), with or without the
+/// system fonts. `None` or an empty value removes the setting and is always fine.
+pub fn check_lang_change(value: Option<&str>) -> Result<(), String> {
     let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) else { return Ok(()) };
     if !GAME_LANGS.iter().any(|l| l.eq_ignore_ascii_case(canonical(v))) {
         return Err(format!("'{v}' is not a game language"));
-    }
-    if needs_fonts(v) && !fonts_ok {
-        return Err("needs the console's system fonts (shared-fonts), which are not in this installation".into());
     }
     Ok(())
 }
@@ -187,7 +188,7 @@ mod tests {
         assert_eq!(from_launcher("xx"), "en-US");
         for l in crate::config::LANGUAGES {
             assert!(GAME_LANGS.contains(&from_launcher(l)), "{l}");
-            assert!(!needs_fonts(from_launcher(l)), "{l}: no extracted fonts needed");
+            assert!(!uses_system_fonts(from_launcher(l)), "{l}: no system fonts used");
         }
     }
 
@@ -234,23 +235,28 @@ lang =
     }
 
     #[test]
-    fn a_language_needing_missing_fonts_is_refused_when_written() {
-        assert!(check_lang_change(Some("ko"), false).is_err());
-        assert!(check_lang_change(Some("zh-TW"), false).is_err());
-        assert!(check_lang_change(Some("zh-Hans"), true).is_ok());
-        assert!(check_lang_change(Some("fr"), false).is_ok());
-        assert!(check_lang_change(Some("pt-br"), false).is_ok());
-        assert!(check_lang_change(Some("klingon"), true).is_err());
-        assert!(check_lang_change(None, false).is_ok());
-        assert!(check_lang_change(Some(""), false).is_ok());
+    fn chinese_and_korean_are_written_without_the_system_fonts() {
+        // no firmware fonts are needed: the game shows their text with its own fonts
+        for l in ["ko", "zh-Hans", "zh-Hant", "zh-CN", "zh-TW"] {
+            assert!(check_lang_change(Some(l)).is_ok(), "{l}");
+        }
+        assert!(check_lang_change(Some("fr")).is_ok());
+        assert!(check_lang_change(Some("pt-br")).is_ok());
+        assert!(check_lang_change(Some(" ko ")).is_ok());
+        assert!(check_lang_change(Some("klingon")).is_err());
+        assert!(check_lang_change(Some("en")).is_err());
+        assert!(check_lang_change(None).is_ok());
+        assert!(check_lang_change(Some("")).is_ok());
     }
 
     #[test]
-    fn the_choices_and_the_fonts_rule() {
+    fn the_choices_and_the_languages_that_use_the_system_fonts() {
         assert!(is_choice("launcher") && is_choice("windows") && is_choice("pt-BR") && is_choice("zh-CN"));
         assert!(!is_choice("") && !is_choice("klingon") && !is_choice("en"));
-        assert!(needs_fonts("ko") && needs_fonts("zh-Hans") && needs_fonts("zh-Hant") && needs_fonts("zh-CN") && needs_fonts("zh-TW"));
-        assert!(!needs_fonts("ja") && !needs_fonts("en-US") && !needs_fonts("pt-BR"));
+        for l in ["ko", "zh-Hans", "zh-Hant", "zh-CN", "zh-TW"] {
+            assert!(uses_system_fonts(l), "{l}");
+        }
+        assert!(!uses_system_fonts("ja") && !uses_system_fonts("en-US") && !uses_system_fonts("pt-BR"));
         // every offered code is a code of the settings schema
         let schema = crate::settings::Schema::embedded();
         let lang = schema.fields.iter().find(|f| f.key == "lang").expect("lang is in the schema");

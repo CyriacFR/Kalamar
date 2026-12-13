@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { GAME_LANGS, canonicalGameLang, currentChoice, gameLangName, launcherToGame, needsFonts, optionDisabled } from "./gameLang.ts";
+import { GAME_LANGS, canonicalGameLang, currentChoice, gameLangName, launcherToGame, systemFontsNote, usesSystemFonts } from "./gameLang.ts";
 
 test("like the launcher: fr, en, es and ja map to the game language of the same name", () => {
   assert.deepEqual(["fr", "en", "es", "ja"].map(launcherToGame), ["fr", "en-US", "es", "ja"]);
@@ -23,11 +23,17 @@ test("a language set in the settings file is shown as an explicit choice, whatev
   assert.equal(canonicalGameLang("fr"), "fr");
 });
 
-test("Chinese and Korean are greyed out without the extracted system fonts, the others never", () => {
-  const off = GAME_LANGS.filter((l) => optionDisabled(l.code, false)).map((l) => l.code);
-  assert.deepEqual(off.sort(), ["ko", "zh-Hans", "zh-Hant"]);
-  assert.equal(GAME_LANGS.filter((l) => optionDisabled(l.code, true)).length, 0);
-  assert.ok(needsFonts("zh-CN") && needsFonts("zh-TW") && !needsFonts("ja"));
+test("Chinese and Korean are offered without the extracted system fonts, with a note while one of them is chosen", () => {
+  const using = GAME_LANGS.filter((l) => usesSystemFonts(l.code)).map((l) => l.code);
+  assert.deepEqual(using.sort(), ["ko", "zh-Hans", "zh-Hant"]);
+  assert.ok(usesSystemFonts("zh-CN") && usesSystemFonts("zh-TW") && !usesSystemFonts("ja"));
+  // the note: only for a chosen language that uses them, only when they are known to be missing
+  for (const c of ["ko", "zh-Hans", "zh-Hant", "zh-CN"]) assert.ok(systemFontsNote(c, false), c);
+  for (const c of ["ko", "zh-Hans"]) assert.ok(!systemFontsNote(c, true) && !systemFontsNote(c, null), c);
+  for (const c of ["launcher", "windows", "ja", "en-US", "fr"]) assert.ok(!systemFontsNote(c, false), c);
+  // no option is greyed out for the fonts any more: the page has no such rule left
+  const page = fs.readFileSync(new URL("./pages/Settings.tsx", import.meta.url), "utf8");
+  assert.match(page, /const off = !ready;/);
 });
 
 test("every language is named in its own language and is a value of the settings schema and of the Rust list", () => {

@@ -26,7 +26,7 @@ static PlatMutex g_lock = PLAT_MUTEX_INIT;
 typedef struct { uint64_t seq, base, size, handle, issued, done; int32_t type; uint32_t unbind; } AbEvent;
 static AbEvent *ab_ring;
 static uint64_t ab_head;
-static int ab_want;   // the instance has the messenger for it (create_instance)
+static int ab_want;   // requested, with debug utils enabled; the device must enable address-binding reports first
 
 static void ab_record(const VkDebugUtilsMessengerCallbackDataEXT *d) {
     const VkDeviceAddressBindingCallbackDataEXT *b = NULL;
@@ -156,6 +156,30 @@ static void mesa_cache_beside_exe(void) {
     plat_setenv("MESA_SHADER_CACHE_DIR", dir);
 }
 
+// Address-binding message types require a device that enabled the reporting extension. Keep validation available
+// before device creation, then replace its messenger after that extension and feature have actually been enabled.
+static int create_debug_messenger(int bindings) {
+    if (!g_vk.validation && !bindings) return 1;
+    PFN_vkCreateDebugUtilsMessengerEXT create =
+        (PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(g_vk.instance, "vkCreateDebugUtilsMessengerEXT");
+    PFN_vkDestroyDebugUtilsMessengerEXT destroy =
+        (PFN_vkDestroyDebugUtilsMessengerEXT)vkGetInstanceProcAddr(g_vk.instance, "vkDestroyDebugUtilsMessengerEXT");
+    if (!create || (g_vk.messenger && !destroy)) return 0;
+    VkDebugUtilsMessengerCreateInfoEXT mi = {
+        .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
+        .messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT |
+                           (bindings ? VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT : 0),
+        .messageType = (g_vk.validation ? VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+                                        VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT : 0) |
+                       (bindings ? VK_DEBUG_UTILS_MESSAGE_TYPE_DEVICE_ADDRESS_BINDING_BIT_EXT : 0),
+        .pfnUserCallback = debug_cb};
+    VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
+    if (create(g_vk.instance, &mi, NULL, &messenger) != VK_SUCCESS) return 0;
+    if (g_vk.messenger) destroy(g_vk.instance, g_vk.messenger, NULL);
+    g_vk.messenger = messenger;
+    return 1;
+}
+
 static int create_instance(void) {
     mesa_cache_beside_exe();
     const char *ext[12];
@@ -182,18 +206,9 @@ static int create_instance(void) {
     VkResult r = vkCreateInstance(&ci, NULL, &g_vk.instance);
     if (r != VK_SUCCESS) { rt_log("vk: vkCreateInstance failed (%d); is a Vulkan 1.3 driver installed?", (int)r); return 0; }
     g_vk.validation = validate;
-    if (validate || ab_want) {
-        PFN_vkCreateDebugUtilsMessengerEXT f =
-            (PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(g_vk.instance, "vkCreateDebugUtilsMessengerEXT");
-        VkDebugUtilsMessengerCreateInfoEXT mi = {
-            .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
-            .messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT |
-                               (ab_want ? VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT : 0),
-            .messageType = (validate ? VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
-                                       VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT : 0) |
-                           (ab_want ? VK_DEBUG_UTILS_MESSAGE_TYPE_DEVICE_ADDRESS_BINDING_BIT_EXT : 0),
-            .pfnUserCallback = debug_cb};
-        if (!f || f(g_vk.instance, &mi, NULL, &g_vk.messenger) != VK_SUCCESS) ab_want = 0;
+    if (validate && !create_debug_messenger(0)) {
+        rt_log("vk: validation debug messenger creation failed");
+        return 0;
     }
     return 1;
 }
@@ -235,14 +250,46 @@ static int name_has(const char *s, const char *sub) {
     return 0;
 }
 
+static VkResult enumerate_devices(VkInstance instance, uint32_t *count, VkPhysicalDevice **devices) {
+    *count = 0;
+    *devices = NULL;
+    // A hybrid GPU driver can change the list between the count and fill calls.
+    for (int attempt = 0; attempt < 4; attempt++) {
+        uint32_t n = 0;
+        VkResult r = vkEnumeratePhysicalDevices(instance, &n, NULL);
+        if (r != VK_SUCCESS) return r;
+        if (!n) return VK_SUCCESS;
+        VkPhysicalDevice *pd = calloc(n, sizeof *pd);
+        if (!pd) return VK_ERROR_OUT_OF_HOST_MEMORY;
+        r = vkEnumeratePhysicalDevices(instance, &n, pd);
+        if (r == VK_SUCCESS) {
+            for (uint32_t i = 0; i < n; i++) {
+                if (pd[i] == VK_NULL_HANDLE) {
+                    free(pd);
+                    return VK_ERROR_INITIALIZATION_FAILED;
+                }
+            }
+            *count = n;
+            *devices = pd;
+            return VK_SUCCESS;
+        }
+        free(pd);
+        if (r != VK_INCOMPLETE) return r;
+    }
+    return VK_INCOMPLETE;
+}
+
 // First discrete GPU with Vulkan 1.3, the required extensions and a graphics+present queue; TOTK_GPU_INDEX (index) or
 // TOTK_GPU_NAME (case-insensitive part of the name) overrides.
 static int pick_device(void) {
     uint32_t n = 0;
-    vkEnumeratePhysicalDevices(g_vk.instance, &n, NULL);
-    if (!n) { rt_log("vk: no Vulkan device"); return 0; }
-    VkPhysicalDevice *pd = calloc(n, sizeof *pd);
-    vkEnumeratePhysicalDevices(g_vk.instance, &n, pd);
+    VkPhysicalDevice *pd = NULL;
+    VkResult r = enumerate_devices(g_vk.instance, &n, &pd);
+    if (r != VK_SUCCESS) {
+        rt_log("vk: physical device enumeration failed (%d); check the graphics drivers and Vulkan layers", (int)r);
+        return 0;
+    }
+    if (!n) { rt_log("vk: no Vulkan device"); free(pd); return 0; }
     const char *e = cfg_get("TOTK_GPU_INDEX");   // no fixed default: the best device when unset
     int want = e && *e ? atoi(e) : -1;
     const char *name = cfg_get("TOTK_GPU_NAME");
@@ -461,9 +508,11 @@ static int create_device(void) {
     }
     VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &c->f2, .queueCreateInfoCount = nqi,
                              .pQueueCreateInfos = qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
+    int bindings = has_abr && c->abr.reportAddressBinding;
     VkResult r = vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.device);
     free(c);
     if (r != VK_SUCCESS) { rt_log("vk: vkCreateDevice failed (%d)", (int)r); return 0; }
+    if (bindings && !create_debug_messenger(1)) rt_log("vk: address-binding debug messenger creation failed");
     vkGetDeviceQueue(g_vk.device, g_vk.gfx_family, 0, &g_vk.gfx_queue);
     if (g_vk.xfer_family != g_vk.gfx_family) vkGetDeviceQueue(g_vk.device, g_vk.xfer_family, 0, &g_vk.xfer_queue);
     else { g_vk.xfer_queue = g_vk.gfx_queue; g_vk.xfer_shared = 1; }
