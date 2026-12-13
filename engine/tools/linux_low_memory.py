@@ -67,7 +67,10 @@ def environment(software, handheld=False):
 
 
 def scope_options(no_swap):
-    options = ["-p", f"MemoryHigh={HIGH}", "-p", f"MemoryMax={MAX}"]
+    # Without swap, anonymous pages cannot be reclaimed. A lower soft limit
+    # throttles every new allocation even while there is room below MAX.
+    high = MAX if no_swap else HIGH
+    options = ["-p", f"MemoryHigh={high}", "-p", f"MemoryMax={MAX}"]
     if no_swap:
         options.extend(["-p", "MemorySwapMax=0"])
     return options

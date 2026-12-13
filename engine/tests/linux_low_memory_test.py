@@ -46,8 +46,15 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(launch.environment(None)["KLM_XLATE_PROCS"], "2")
 
     def test_swap_scope(self):
-        self.assertNotIn("MemorySwapMax=0", launch.scope_options(False))
-        self.assertEqual(launch.scope_options(True), launch.scope_options(False) + ["-p", "MemorySwapMax=0"])
+        normal = launch.scope_options(False)
+        strict = launch.scope_options(True)
+        self.assertNotIn("MemorySwapMax=0", normal)
+        self.assertIn(f"MemoryHigh={launch.HIGH}", normal)
+        self.assertIn(f"MemoryHigh={launch.MAX}", strict)
+        self.assertNotIn(f"MemoryHigh={launch.HIGH}", strict)
+        self.assertIn("MemorySwapMax=0", strict)
+        for options in (normal, strict):
+            self.assertIn(f"MemoryMax={launch.MAX}", options)
         with TemporaryDirectory() as tmp:
             group = Path(tmp)
             (group / "memory.max").write_text(str(launch.MAX))

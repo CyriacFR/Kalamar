@@ -7,7 +7,7 @@ accounting, use the path to your own game executable. Omit the probe argument to
 python3 tools/linux_low_memory.py /path/to/splat3 --probe-vkdevice
 ```
 
-This requests a 3200 MiB reclaim threshold and verifies a 3700 MiB hard limit for the launch scope.
+By default this requests a 3200 MiB reclaim threshold and verifies a 3700 MiB hard limit for the launch scope.
 Linux can reclaim memory, swap or terminate the game under pressure. Back up your save before testing.
 The helper reduces the released texture cache to 16 MiB and requests lower resolution on builds
 with resolution patches. It reports peak charged memory when available. Dedicated VRAM, desktop
@@ -23,7 +23,7 @@ python3 tools/linux_low_memory.py --handheld --no-swap /path/to/splat3 --profile
 
 Both options are independent. The window size does not guarantee a particular render resolution.
 With `--no-swap`, the helper checks the scope's swap limit and current usage before launch.
-Linux may terminate the game if it cannot reclaim enough memory.
+It sets the reclaim threshold to the same 3700 MiB as the hard limit. Without swap, Linux can spend a long time trying to reclaim anonymous pages at the lower threshold while the game still has room to grow. Linux may terminate the game if it cannot reclaim enough memory.
 
 The helper samples RAM and swap together about once per second for the whole scope, including
 child processes. Short spikes can fall between samples. The separate RAM and swap peaks can
