@@ -197,6 +197,13 @@ tables and message archives (`b20` for 11.2.0, `b30` for 11.3.0). A later build 
 table>`: it matches the two builds' code and says for each offset where it went, how it was matched and whether the
 match is certain. Its report holds offsets and counts only.
 
+The experimental manual 12.0.0 target checks the main, sdk and rtld hashes and uses its own spin-wait table.
+Use the commands below with `--target splatoon3-v1200` for the generator and `--version splatoon3-v1200` for
+the builder. Use separate input and output folders for your base game merged with update 12.0.0 (content version
+`2818048`). The launcher still targets 12.0.1. Offline tests reached the hub and range on Windows. A Linux
+integration build also entered the plaza and range with a profile that had finished the first launch. Native
+mouse patches, the boot checkpoint and automatic matches are unavailable for this manual target.
+
 Splatoon 3 12.0.1 (`splatoon3-v1201`) is built the same way from the base game and the 12.0.1 update, in its own work
 folder. This time `sdk` and `rtld` are other files as well (the game links SDK 22.2.11), so its spin waits come from
 `tools/spin_waits.py` for both modules (`recomp/patches-splatoon3-v1201.txt`), and the `fps60`, `mouse_native` and

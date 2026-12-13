@@ -86,6 +86,17 @@ SPLATOON3 = {
         },
         patches='recomp/patches-splatoon3-v1130.txt', family='splatoon3', sdk_20_5=True, movie=False,
         boot_nvn=0x4529af0, init_arrays={'main': 6776, 'sdk': 83}, exe='splat3'),
+    # Experimental manual target. Offline tutorial, hub and range tested; version-specific offsets are partial.
+    'splatoon3-v1200': Target(
+        name='splatoon3-v1200', game='Splatoon 3', title_id='0100C2500FC20000', display_version='12.0.0',
+        modules=('main', 'sdk'),
+        exefs_sha256={
+            'main': '93af90008b3ca90fab40c7426708a665f94446278bd49875722e8187bf45ec4f',
+            'sdk': 'bbf188f6b37c59ce8885532415a2520d41c5297759f3d50054bb97337783b040',
+            'rtld': '347243c2f161e7ff774d00cd44a0c9eaf439003e5ddcea061c398191ee83256e',
+        },
+        patches='recomp/patches-splatoon3-v1200.txt', family='splatoon3', sdk_20_5=True, movie=False,
+        init_arrays={'main': 6778, 'sdk': 83}, exe='splat3'),
     # Splatoon 3 12.0.1 (content meta version 2883584): main was rebuilt again (build id 90550d91..., 6778 init_array
     # entries by its DT_INIT_ARRAYSZ, 0xd070 more bytes of code), and sdk and rtld are other files: the game links SDK
     # 22.2.11. sdk_20_5 stays set: what it selects, the software keyboard's KeyboardConfig size (runtime/swkbd.c), is

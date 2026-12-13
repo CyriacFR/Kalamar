@@ -787,7 +787,7 @@ int automatch_rule_names(uint64_t base, char (*names)[8], int cap) {
     char buf[80];
     int n = 0, k = 0;
     const Splat3Addr *sa = splat3_addr();
-    if (!sa) return 0;
+    if (!sa || !sa->rule_names) return 0;
     const char *text = (const char *)(uintptr_t)(base + sa->rule_names);
     for (; n < 79 && mem_guest_readable(base + sa->rule_names + n, 1) && text[n]; n++) buf[n] = text[n];
     buf[n] = 0;

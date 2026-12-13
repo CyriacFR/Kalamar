@@ -53,6 +53,10 @@ static const Splat3Addr rows[] = {
      .lobby_creating = 17, .lobby_joining = 20,
      .plaza_state = 0x6658, .lobby_state = 0x6678, .lobby_abandoned = 0xac08, .save_rule = 0x219070,
      .rec_my_index = 0x7900, .person_size = 0xe60, .person_result = 0xa58, .person_index = 0xe50},
+    // Manual offline build. Scene replacement and plaza entry only.
+    {.target = "splatoon3-v1200",
+     .boot_choice = 0x375b1fc, .request_scene = 0x3d3c740, .boot_plaza_call = 0x375b330,
+     .boot_playermake_call = 0x375b2e8, .scene_states = 0x61025e8, .plaza_state = 0x6928, .romfs_tag = "c00"},
     {.target = "splatoon3-v1201",
      .boot_choice = 0x375b15c, .request_scene = 0x3d3ca20, .boot_plaza_call = 0x375b290,
      .boot_playermake_call = 0x375b248, .scene_states = 0x61025e8,

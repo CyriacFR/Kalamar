@@ -3,7 +3,8 @@
     python tests/splat3_targets_check.py
 
 For every Splatoon 3 target of recomp/targets.py: runtime/splat3_addr.c has its row (and no row names an unknown
-target), with a RomFS tag and every offset the start scene and the automatic match read without a fallback; its patch
+target), with a RomFS tag and the offsets its supported scenes and match modes require. The manual offline
+target must leave the unavailable match fields unset. Each target's patch
 table parses (recomp/patches.py); each call of a host function a site's replacement makes lands on one 4 KiB patch page,
 at an offset the runtime registers a host function for (RT_PATCH_PAGE + x in runtime/*.c); a table with the
 mouse_native or input_first set has the row's offsets those sets' host functions use; and the targets that share a
@@ -71,7 +72,13 @@ def main():
             row = {}
         if not row.get('romfs_tag', '""').strip('"'):
             problems.append(f'{name}: no RomFS tag')
-        for f in REQUIRED:
+        required = REQUIRED
+        if name == 'splatoon3-v1200':
+            required = ('boot_choice', 'request_scene', 'boot_plaza_call', 'boot_playermake_call',
+                        'scene_states', 'plaza_state')
+            for f in set(row) - set(required) - {'romfs_tag'}:
+                problems.append(f'{name}: unexpected field {f} on the scene-only target')
+        for f in required:
             if int(row.get(f, '0'), 0) == 0:
                 problems.append(f'{name}: the row has no {f}')
         if not t.patches:
