@@ -1261,6 +1261,18 @@ static int blendable(VkFormat f) {
     return f != VK_FORMAT_UNDEFINED && (format_features(f, 1) & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT);
 }
 
+// A floating-point attachment can contain NaNs from a previous use. On llvmpipe
+// multiplying those by (1 - 1) still poisons the result of an opaque write.
+static int target_blends(const VkPipeState *s, int i, VkFormat format) {
+    if (!(s->color.blend_en >> i & 1) || !blendable(format)) return 0;
+    if (format != VK_FORMAT_R16G16B16A16_SFLOAT && format != VK_FORMAT_B10G11R11_UFLOAT_PACK32) return 1;
+    if (!s->fs || !(gfx_shader_opaque_outputs(s->fs) >> i & 1) || vk_hdr_wanted()) return 1;
+    const blend_st *b = &s->blend[i];
+    return b->eq_rgb != NVN_BLEND_EQUATION_ADD || b->eq_a != NVN_BLEND_EQUATION_ADD ||
+           b->src_rgb != NVN_BLEND_FUNC_SRC_ALPHA || b->dst_rgb != NVN_BLEND_FUNC_ONE_MINUS_SRC_ALPHA ||
+           b->src_a != NVN_BLEND_FUNC_SRC_ALPHA || b->dst_a != NVN_BLEND_FUNC_ONE_MINUS_SRC_ALPHA;
+}
+
 static int target_count(const VkPipeState *s) {
     int n = 0;
     for (int i = 0; i < 8; i++)
@@ -1319,7 +1331,7 @@ static void gkey_fill(const VkPipeState *s, GKey *k) {
     if (!P.dyn_a2c) k->a2c = s->ms.a2c != 0;
     if (P.f_logic_op && s->color.logic_op != NVN_LOGIC_OP_COPY) k->logic_op = (uint8_t)(s->color.logic_op + 1);
     for (int i = 0; i < k->n_color; i++) {
-        int on = (s->color.blend_en >> i & 1) && blendable(k->color[i]);
+        int on = target_blends(s, i, k->color[i]);
         if (!P.dyn_blend_en && on) k->blend_en |= (uint8_t)(1u << i);
         if (!P.dyn_wmask) k->wmask |= target_wmask(s, i) << (4 * i);
         if (!P.dyn_blend_eq && on) {
@@ -3485,7 +3497,7 @@ uint32_t vk_pipeline_set_dynamic(VkCommandBuffer cb, const VkPipeState *s) {
     VkColorComponentFlags wm[8];
     for (int i = 0; i < n; i++) {
         const blend_st *b = &s->blend[i];
-        en[i] = (s->color.blend_en >> i & 1) && blendable(target_format(s->color_fmt[i], NULL, NULL));
+        en[i] = target_blends(s, i, target_format(s->color_fmt[i], NULL, NULL));
         eq[i] = (VkColorBlendEquationEXT){blend_factor(b->src_rgb), blend_factor(b->dst_rgb), blend_op(b->eq_rgb),
                                           blend_factor(b->src_a), blend_factor(b->dst_a), blend_op(b->eq_a)};
         wm[i] = target_wmask(s, i);
@@ -3531,7 +3543,7 @@ static void dyn_vals(const VkPipeState *s, DynVals *o) {
     o->n = target_count(s);
     for (int i = 0; i < o->n; i++) {
         const blend_st *b = &s->blend[i];
-        o->en[i] = (s->color.blend_en >> i & 1) && blendable(target_format(s->color_fmt[i], NULL, NULL));
+        o->en[i] = target_blends(s, i, target_format(s->color_fmt[i], NULL, NULL));
         o->eq[i] = (VkColorBlendEquationEXT){blend_factor(b->src_rgb), blend_factor(b->dst_rgb), blend_op(b->eq_rgb),
                                              blend_factor(b->src_a), blend_factor(b->dst_a), blend_op(b->eq_a)};
         o->wm[i] = target_wmask(s, i);
