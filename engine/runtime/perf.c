@@ -114,27 +114,56 @@ void perf_count(int kind) {
 // ---- Frame-time summary, always on: every 60 s of play and at exit one line of frame count, mean fps, 1% low and the
 // frames over 25/50/100 ms, then the worst frames of the period with the render thread's waits in them. Per frame: a
 // histogram increment, the compare against the worst list, a memset of the wait array. No allocation.
-#define FT_BINS 1024              // 0.25 ms bins up to 256 ms; slower frames land in the last bin
+#define FT_BINS 1024
+#define FT_BIN_NS 250000ull
 #define FT_WORST 5
 #define FT_PERIOD_NS 60000000000ull
+// At most 234 intervals of 256 ms or more fit before the last present crosses 60 s.
+#define FT_SLOW_CAP (FT_PERIOD_NS / (FT_BINS * FT_BIN_NS) + 1)
 typedef struct { uint64_t frame, ns, wait[PERF_N], replay; } FtWorst;
 static struct {
     uint64_t t0, frames, sum, over25, over50, over100;
     uint32_t hist[FT_BINS];
+    uint64_t slow[FT_SLOW_CAP];   // intervals beyond the histogram, longest first
+    unsigned nslow;
     FtWorst worst[FT_WORST];   // slowest first
     int nworst;
 } ft;
 static uint64_t summary_t0;   // start of the current period (0: not started)
 
+static void ft_sample(uint64_t d) {
+    uint64_t b = d / FT_BIN_NS;
+    if (b < FT_BINS) {
+        ft.hist[b]++;
+        return;
+    }
+    if (ft.nslow >= FT_SLOW_CAP) return;
+    unsigned i = ft.nslow++;
+    while (i && ft.slow[i - 1] < d) {
+        ft.slow[i] = ft.slow[i - 1];
+        i--;
+    }
+    ft.slow[i] = d;
+}
+
+static uint64_t ft_low_ns(void) {
+    if (!ft.frames) return 0;
+    uint64_t cut = (ft.frames + 99) / 100;
+    if (cut <= ft.nslow) return ft.slow[cut - 1];
+    uint64_t acc = ft.nslow;
+    for (int b = FT_BINS - 1; b >= 0; b--) {
+        acc += ft.hist[b];
+        if (acc >= cut) return (uint64_t)(b + 1) * FT_BIN_NS;
+    }
+    return 0;
+}
+
 static void ft_report(uint64_t now, const char *tag) {
     if (ft.frames && ft.sum) {
-        uint64_t cut = (ft.frames + 99) / 100, acc = 0, low = 0;   // the slowest 1% of frames
-        for (int b = FT_BINS - 1; b >= 0; b--) {
-            acc += ft.hist[b];
-            if (acc >= cut) { low = (uint64_t)(b + 1) * 250000ull; break; }   // upper edge of the bin
-        }
-        rt_log("frametime: %s: %llu frames in %.1f s, mean %.1f fps, 1%% low %.1f fps, over 25 ms %llu, 50 ms %llu, 100 ms %llu",
-               tag, (unsigned long long)ft.frames, (now - ft.t0) / 1e9, ft.frames * 1e9 / ft.sum, low ? 1e9 / low : 0.0,
+        uint64_t low = ft_low_ns();
+        int digits = low >= FT_BINS * FT_BIN_NS ? 3 : 1;
+        rt_log("frametime: %s: %llu frames in %.1f s, mean %.*f fps, 1%% low %.*f fps, over 25 ms %llu, 50 ms %llu, 100 ms %llu",
+               tag, (unsigned long long)ft.frames, (now - ft.t0) / 1e9, digits, ft.frames * 1e9 / ft.sum, digits, low ? 1e9 / low : 0.0,
                (unsigned long long)ft.over25, (unsigned long long)ft.over50, (unsigned long long)ft.over100);
         for (int i = 0; i < ft.nworst; i++) {
             const FtWorst *w = &ft.worst[i];
@@ -168,8 +197,7 @@ static uint64_t ft_frame(uint64_t frame, uint64_t now, uint64_t d) {
     }
     ft.frames++;
     ft.sum += d;
-    uint64_t b = d / 250000ull;
-    ft.hist[b < FT_BINS ? b : FT_BINS - 1]++;
+    ft_sample(d);
     if (d > 25000000ull) ft.over25++;
     if (d > 50000000ull) ft.over50++;
     if (d > 100000000ull) ft.over100++;
