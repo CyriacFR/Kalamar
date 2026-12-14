@@ -609,6 +609,11 @@ void input_direct_mouse_radial(int32_t dx,int32_t dy,float sensitivity,float cur
     (void)dx;(void)dy;(void)sensitivity;radial_calls++;cursor[0]=1;out[0]=456;out[1]=789;
 }
 static const char *script_path;
+const RtTarget rt_target={0};
+const char *cfg_value(const char *key) { (void)key; return "0"; }
+void rt_shot_request(const char *path) { (void)path; abort(); }
+void fn_census_mark(const char *name) { (void)name; abort(); }
+int mem_guest_readable(uint64_t a,uint64_t n) { (void)a;(void)n;abort(); }
 static uint64_t test_tick;
 static int64_t test_world=-1;
 const char *cfg_get(const char *key) {
@@ -645,6 +650,19 @@ int main(int argc,char **argv) {
     rewind(rec); char line[128]; assert(fgets(line,sizeof line,rec));
     assert(strstr(line,"MOUSE -100 50")); assert(!fgets(line,sizeof line,rec));
     fclose(rec); rec_state=-1;
+    // A slow frame can run idle polls before the game's first sensor read.
+    for(int mode=0;mode<3;mode++){
+        script_mouse[0]=8; script_mouse[1]=-4;
+        script_mouse_tick=test_tick;
+        gyro_script_take(1,mode==1,&dx,&dy);
+        assert(!dx && !dy);
+        test_tick+=mode==2 ? 2 : 1;
+        gyro_script_take(0,0,&dx,&dy);
+        assert(dx==(mode==0 ? 8 : 0) && dy==(mode==0 ? -4 : 0));
+        gyro_script_take(0,0,&dx,&dy);
+        assert(!dx && !dy);
+    }
+    puts("gyro: idle polling keeps a fresh sample once and drops blocked or expired motion");
     live_mouse=1;
     mouse_camera(right,1); assert(radial_calls==1 && !row_calls && right[0]==456 && right[1]==789);
     assert(input_direct_mouse_selector_active());
