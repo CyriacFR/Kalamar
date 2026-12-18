@@ -628,6 +628,27 @@ int main(void) {
                 if (!first || got != (round == 1 ? 2 : 1) * first)
                     return 101;
             }
+            // The same z = -w triangle must disappear in zero-to-one mode.
+            // Switch back on the same queue to catch leaked clip state.
+            float near_z = -1.f;
+            for (int i = 0; i < 3; i++)
+                memcpy(mem + 16 * i + 8, &near_z, sizeof near_z);
+            if (!gl_pool_written(&storage, (uintptr_t)mem, 48))
+                return 102;
+            for (int mode = 0; mode < 3; mode++) {
+                counters.depth_minus_w = mode == 1;
+                uint64_t previous = counters.samples;
+                if (!gl_queue_stream(&counters, (op_hdr *)stream, p - stream, &pair, &storage))
+                    return 103;
+                if (counters.samples - previous != (mode == 1 ? first : 0))
+                    return 104;
+            }
+            near_z = 0.f;
+            for (int i = 0; i < 3; i++)
+                memcpy(mem + 16 * i + 8, &near_z, sizeof near_z);
+            if (!gl_pool_written(&storage, (uintptr_t)mem, 48))
+                return 105;
+            puts("negative near plane and depth mode switching passed");
             gl_queue_fini(&counters);
             puts("sample counts accumulate across submissions and reset");
         }

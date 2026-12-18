@@ -75,6 +75,7 @@ typedef struct {
     uint64_t completed;
     uint64_t samples;
     int count_samples;
+    int depth_minus_w; // Set from the device depth mode before submitting.
     // A resolved mirror stays valid through this submission.
     const GlPool *(*resolve)(uint64_t address, uint64_t bytes);
     const GlProgram *(*link_program)(const prog_t *guest);

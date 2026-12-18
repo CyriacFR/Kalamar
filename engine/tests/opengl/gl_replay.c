@@ -870,7 +870,8 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
     glBlendFunc(GL_ONE, GL_ZERO);
     glBlendEquation(GL_FUNC_ADD);
     write_channels(mask);
-    glClipControl(GL_UPPER_LEFT, GL_ZERO_TO_ONE);
+    // Full-screen passes may put their vertices exactly on the negative near plane.
+    glClipControl(GL_UPPER_LEFT, queue && queue->depth_minus_w ? GL_NEGATIVE_ONE_TO_ONE : GL_ZERO_TO_ONE);
     p_bind_vattr attrs = {0};
     int draws = 0, enabled = 0, render = 1;
     size_t record = 0;
