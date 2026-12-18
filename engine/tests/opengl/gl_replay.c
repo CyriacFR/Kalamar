@@ -668,6 +668,9 @@ static GLenum color_format(unsigned requested) {
     case NVN_FORMAT_RGBA8:
         format = GL_RGBA8;
         break;
+    case NVN_FORMAT_RGBA8SN:
+        format = GL_RGBA8_SNORM;
+        break;
     case NVN_FORMAT_RGBA8_SRGB:
         format = GL_SRGB8_ALPHA8;
         break;

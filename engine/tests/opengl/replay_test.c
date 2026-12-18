@@ -162,6 +162,13 @@ int main(void) {
         depth_clear.stencil_mask = 15;
         depth_clear.stencil = 0x3c;
         b = put(b, OP_CLEAR_DS, &depth_clear, sizeof depth_clear);
+        tex_t normal = color;
+        normal.serial = 408;
+        normal.d.format = NVN_FORMAT_RGBA8SN;
+        p_set_rt sparse_normal = {.n = 8, .color = {[3] = targets + 1, [7] = &normal}, .depth = &shared_depth};
+        p_clear_color signed_normal = {.index = 7, .mask = 15, .rgba = {-1.f, -.5f, .5f, 1.f}};
+        b = put(b, OP_SET_RT, &sparse_normal, sizeof sparse_normal);
+        b = put(b, OP_CLEAR_COLOR, &signed_normal, sizeof signed_normal);
         tex_t velocity = color;
         velocity.serial = 400;
         velocity.d.format = NVN_FORMAT_RG16F;
@@ -328,6 +335,20 @@ int main(void) {
                 return 89;
         glDeleteTextures(1, &image);
         gl_queue_release(&queue, 407);
+        GlFrame *norm = gl_queue_target(&queue, 408);
+        if (!norm || !norm->valid || norm->format != GL_RGBA8_SNORM)
+            return 94;
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, norm->fb);
+        float nrm[4] = {0};
+        // Fixed-point readback would otherwise clamp negative components to zero.
+        glClampColor(GL_CLAMP_READ_COLOR, GL_FALSE);
+        glReadPixels(0, 0, 1, 1, GL_RGBA, GL_FLOAT, nrm);
+        glClampColor(GL_CLAMP_READ_COLOR, GL_FIXED_ONLY);
+        if (nrm[0] != -1.f || nrm[1] > -.49f || nrm[1] < -.51f ||
+            nrm[2] > .51f || nrm[2] < .49f || nrm[3] != 1.f)
+            return 95;
+        gl_queue_release(&queue, 408);
+        puts("signed RGBA8 slot 7 with shared depth passed");
         puts("BC4 exact 64-bit blocks passed");
         puts("BC3 2D and array transfers and 35 decoded pixels passed");
         if (queue.count != 25 || queue.textures.n != 32 || queue.samplers.pool != &pool)
