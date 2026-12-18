@@ -432,6 +432,8 @@ int plat_power_full(void) {
     return SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &s, sizeof s) ? 1 : 0;
 }
 
+int plat_power_hold_game(char *why, size_t n) { (void)why; (void)n; return -1; }   // plat_power_full is enough here
+
 static PlatScale qpc_ns;   // set before main, so no thread reads it half written
 
 __attribute__((constructor)) static void qpc_ns_init(void) { qpc_ns = plat_scale(1000000000u, qpc_freq()); }
