@@ -662,6 +662,9 @@ int main(void) {
             return 92;
         glBindFramebuffer(GL_READ_FRAMEBUFFER, frame.fb);
         glReadPixels(0, 0, TEX_W, TEX_H, GL_RGBA, GL_UNSIGNED_BYTE, pixels[packed]);
+        const uint8_t expected[] = {255, 0, 0, 255};
+        if (memcmp(&pixels[packed][TEX_W * TEX_H / 2 + TEX_W / 2], expected, sizeof expected))
+            return 106;
         unsigned char center = 0, corner = 0;
         glReadPixels(TEX_W / 2, TEX_H / 2, 1, 1, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, &center);
         glReadPixels(0, 0, 1, 1, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, &corner);

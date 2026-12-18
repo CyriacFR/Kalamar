@@ -31,7 +31,9 @@ before dispatch. Look for the line reporting 96 compute results to confirm that 
   invalid mapping batches, holes and release.
 - The replay test checks color and depth targets, individual mip levels and layers, framebuffer copies,
   masked clears, packed vertices, stencil writes, compressed blocks, buffer updates and presentation.
-  It compares two full frames and checks interior and exterior pixels.
+  It compares two full frames and checks interior and exterior pixels. The fragment shader reads a
+  location omitted by the vertex shader. The center pixel checks that the shared SPIR-V helper
+  supplies the Maxwell default of (0, 0, 0, 1).
 - The compute test uses three dimensions, driver and compiler constants, a user uniform and a storage
   buffer with guards on both ends.
 

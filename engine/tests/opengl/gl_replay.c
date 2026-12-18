@@ -1,5 +1,6 @@
 #include "gl_replay.h"
 #include "gfx_display_rect.h"
+#include "spirv_outputs.h"
 #include "host.h"
 #include <stdlib.h>
 #include "nvn_api.h"
@@ -52,7 +53,25 @@ static int link_stages(GlProgram *out, const prog_t *guest, const GfxShader *vs,
         GLuint shader = glCreateShader(compute ? GL_COMPUTE_SHADER : i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
         if (!shader)
             goto fail;
+        uint32_t *patched = NULL;
+        if (!compute && i == 0) {
+            GfxShaderIo inputs[32];
+            uint32_t missing = gfx_shader_inputs(fs, inputs) & ~gfx_shader_outputs(vs, NULL);
+            for (unsigned j = 0; j < 32; j++)
+                if ((missing >> j & 1) && inputs[j].packed)
+                    missing &= ~(1u << j);
+            if (missing) {
+                patched = spirv_add_outputs(code, words, missing, inputs, &words);
+                if (!patched || words > INT_MAX / 4) {
+                    free(patched);
+                    glDeleteShader(shader);
+                    goto fail;
+                }
+                code = patched;
+            }
+        }
         glShaderBinary(1, &shader, GL_SHADER_BINARY_FORMAT_SPIR_V, code, (GLsizei)(words * 4));
+        free(patched);
         if (glGetError() == GL_NO_ERROR)
             specialize(shader, "main", 0, NULL, NULL);
         GLint ok = 0;
