@@ -73,6 +73,8 @@ typedef struct {
     size_t count, capacity;
     dpool_t textures, samplers;
     uint64_t completed;
+    uint64_t samples;
+    int count_samples;
     // A resolved mirror stays valid through this submission.
     const GlPool *(*resolve)(uint64_t address, uint64_t bytes);
     const GlProgram *(*link_program)(const prog_t *guest);

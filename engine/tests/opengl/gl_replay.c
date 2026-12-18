@@ -782,6 +782,13 @@ static int stencil_ops(unsigned i, GlStencil *s, unsigned fn, unsigned fail, uns
     glStencilOpSeparate(i ? GL_BACK : GL_FRONT, ops[fail], ops[zfail], ops[pass]);
     return 1;
 }
+static void finish_samples(GlQueue *queue, GLuint query) {
+    GLuint64 count = 0;
+    glEndQuery(GL_SAMPLES_PASSED);
+    glGetQueryObjectui64v(query, GL_QUERY_RESULT, &count);
+    queue->samples += count;
+}
+
 static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t bytes, const GlResources *resources,
                   const GlPool *storage) {
     if (frame)
@@ -869,6 +876,11 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
     size_t record = 0;
     unsigned opcode = OP_COUNT_;
     const op_hdr *current = NULL;
+    GLuint query = 0;
+    if (queue && queue->count_samples) {
+        glGenQueries(1, &query);
+        glBeginQuery(GL_SAMPLES_PASSED, query);
+    }
     if (bytes < sizeof *first || first->op != OP_BEGIN)
         goto done;
     for (const op_hdr *h = first; bytes >= sizeof *h; h = nvn_op_next(h)) {
@@ -906,16 +918,36 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
                 queue->samplers = *a->pool;
             break;
         }
+        case OP_RESET_COUNTER: {
+            ARG(p_reset_counter);
+            if (!queue || a->type != NVN_COUNTER_TYPE_SAMPLES_PASSED)
+                goto done;
+            if (query)
+                glEndQuery(GL_SAMPLES_PASSED);
+            else
+                glGenQueries(1, &query);
+            queue->count_samples = 1;
+            queue->samples = 0;
+            glBeginQuery(GL_SAMPLES_PASSED, query);
+            break;
+        }
         case OP_REPORT_COUNTER: {
             ARG(p_report_counter);
-            if (a->type != NVN_COUNTER_TYPE_TIMESTAMP && a->type != NVN_COUNTER_TYPE_TIMESTAMP_TOP)
+            int samples = a->type == NVN_COUNTER_TYPE_SAMPLES_PASSED;
+            if (samples && !query)
+                goto done;
+            if (!samples && a->type != NVN_COUNTER_TYPE_TIMESTAMP && a->type != NVN_COUNTER_TYPE_TIMESTAMP_TOP)
                 goto done;
             GLintptr dst = bind_range(mem, GL_COPY_WRITE_BUFFER, a->addr, 16);
             if (dst < 0)
                 goto done;
             if (a->type == NVN_COUNTER_TYPE_TIMESTAMP)
                 glFinish();
-            uint64_t record[2] = {0, (uint64_t)((unsigned __int128)kern_now_ns() * 12 / 625)};
+            if (samples) {
+                finish_samples(queue, query);
+                glBeginQuery(GL_SAMPLES_PASSED, query);
+            }
+            uint64_t record[2] = {samples ? queue->samples : 0, (uint64_t)((unsigned __int128)kern_now_ns() * 12 / 625)};
             memcpy((void *)(uintptr_t)a->addr, record, 16);
             glBufferSubData(GL_COPY_WRITE_BUFFER, dst, 16, record);
             invalidate_uniforms(&bindings, a->addr, 16);
@@ -1609,6 +1641,10 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
         }
     }
 done:
+    if (query) {
+        finish_samples(queue, query);
+        glDeleteQueries(1, &query);
+    }
     if (queue && !ok) {
         fprintf(stderr, "GL replay stopped at record %zu opcode %u after %d draws\n", record, opcode, draws);
         if (current && current->op == opcode) {

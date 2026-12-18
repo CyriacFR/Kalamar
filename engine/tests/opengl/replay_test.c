@@ -605,6 +605,32 @@ int main(void) {
         p = put(p, OP_CLEAR_DS, &clear_z, sizeof clear_z);
         p = put(p, OP_DRAW, &draw, sizeof draw);
         p = put(p, OP_END, NULL, 0);
+        if (!packed) {
+            GlQueue counters = {0};
+            p_reset_counter reset = {.type = NVN_COUNTER_TYPE_SAMPLES_PASSED};
+            p_report_counter report = {.type = reset.type, .addr = (uintptr_t)(mem + 0xb1000)};
+            uint64_t first = 0;
+            for (int round = 0; round < 3; round++) {
+                _Alignas(8) uint8_t counted[sizeof stream + 128];
+                uint8_t *end = put(counted, OP_BEGIN, NULL, 0);
+                if (round != 1)
+                    end = put(end, OP_RESET_COUNTER, &reset, sizeof reset);
+                size_t body = p - stream - 2 * sizeof(op_hdr);
+                memcpy(end, stream + sizeof(op_hdr), body);
+                end = put(end + body, OP_REPORT_COUNTER, &report, sizeof report);
+                end = put(end, OP_END, NULL, 0);
+                if (!gl_queue_stream(&counters, (op_hdr *)counted, end - counted, &pair, &storage))
+                    return 100;
+                uint64_t got;
+                memcpy(&got, mem + 0xb1000, sizeof got);
+                if (!round)
+                    first = got;
+                if (!first || got != (round == 1 ? 2 : 1) * first)
+                    return 101;
+            }
+            gl_queue_fini(&counters);
+            puts("sample counts accumulate across submissions and reset");
+        }
         if (!gl_frame_submit(&frame, (op_hdr *)stream, p - stream, &pair, &storage))
             return 92;
         glBindFramebuffer(GL_READ_FRAMEBUFFER, frame.fb);
