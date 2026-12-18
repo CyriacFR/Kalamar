@@ -805,7 +805,7 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
     int ok = 0, width = 0, height = 0;
     GLuint vao, b[3], tex[6], multi = 0, depth_fb = 0;
     GlFrame depth_only = {0};
-    int colors = 0, primary = -1;
+    int colors = 0, primary = -1, declared = 0;
     size_t attachments[8] = {0};
     glDisable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);
@@ -942,6 +942,7 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
                     if (attachments[j] != SIZE_MAX)
                         queue->targets[attachments[j]].valid = 1;
             colors = 0;
+            declared = a->n;
             primary = -1;
             // Preserve fragment output locations across holes in the target list.
             for (int j = 0; j < 8; j++)
@@ -1126,10 +1127,11 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
         }
         case OP_CLEAR_COLOR: {
             ARG(p_clear_color);
-            if (!frame || (unsigned)a->index >= (unsigned)colors)
+            if (!frame || (unsigned)a->index >= (unsigned)declared)
                 goto done;
-            if (queue && attachments[a->index] == SIZE_MAX)
-                goto done;
+            // A disabled pass or a declared slot without an image has no destination.
+            if (!render || !(a->mask & 15) || (queue && attachments[a->index] == SIZE_MAX))
+                break;
             write_channels(a->mask);
             GLenum fmt = queue ? queue->targets[attachments[a->index]].format : frame->format;
             if (fmt == GL_RGBA32UI || fmt == GL_RGBA16UI) {

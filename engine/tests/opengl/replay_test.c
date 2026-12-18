@@ -168,6 +168,8 @@ int main(void) {
         p_set_rt sparse_normal = {.n = 8, .color = {[3] = targets + 1, [7] = &normal}, .depth = &shared_depth};
         p_clear_color signed_normal = {.index = 7, .mask = 15, .rgba = {-1.f, -.5f, .5f, 1.f}};
         b = put(b, OP_SET_RT, &sparse_normal, sizeof sparse_normal);
+        p_clear_color unused = {.index = 0, .mask = 15, .rgba = {1, 1, 1, 1}};
+        b = put(b, OP_CLEAR_COLOR, &unused, sizeof unused);
         b = put(b, OP_CLEAR_COLOR, &signed_normal, sizeof signed_normal);
         tex_t velocity = color;
         velocity.serial = 400;
@@ -179,6 +181,8 @@ int main(void) {
         p_set_rt scene_depth = {.n = 8, .depth = &scene_z};
         p_clear_ds scene_clear = {.depth = .1875f, .depth_mask = 1};
         b = put(b, OP_SET_RT, &scene_depth, sizeof scene_depth);
+        unused.index = 7;
+        b = put(b, OP_CLEAR_COLOR, &unused, sizeof unused);
         b = put(b, OP_CLEAR_DS, &scene_clear, sizeof scene_clear);
         shadow.serial = 405;
         shadow.d.format = NVN_FORMAT_DEPTH16;
