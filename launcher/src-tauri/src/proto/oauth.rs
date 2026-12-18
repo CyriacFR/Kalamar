@@ -101,7 +101,7 @@ pub fn open_browser(url: &str) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
-        std::process::Command::new("xdg-open").arg(u.as_str()).spawn().map(|_| ()).map_err(|e| e.to_string())
+        crate::winutil::xdg_open(u.as_str()).map_err(|e| e.to_string())
     }
 }
 

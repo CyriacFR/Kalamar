@@ -24,6 +24,29 @@ pub fn unsafe_char(c: char) -> bool {
 /// Writes `bytes` to a temporary file next to `path`, flushes it to disk and renames it over `path`.
 /// A crash in the middle leaves either the old file or the new one, never half of each.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> AppResult<()> {
+    write_and_rename(path, bytes, false)
+}
+
+/// [`atomic_write`] for a secret: on Unix the file can be read and written by this user only (mode 0600), from the moment
+/// its temporary file exists. The same as [`atomic_write`] on Windows, where the caller encrypts what it writes.
+pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> AppResult<()> {
+    write_and_rename(path, bytes, true)
+}
+
+fn create_file(path: &Path, private: bool) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        // The mode only applies to a file this call creates: one left by a crash goes first.
+        let _ = std::fs::remove_file(path);
+        return std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path);
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    std::fs::File::create(path)
+}
+
+fn write_and_rename(path: &Path, bytes: &[u8], private: bool) -> AppResult<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| AppError::io(dir, &e))?;
     }
@@ -31,7 +54,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> AppResult<()> {
     tmp_name.push(format!(".tmp{}", std::process::id()));
     let tmp = path.with_file_name(tmp_name);
     let result = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
+        let mut f = create_file(&tmp, private)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
@@ -126,6 +149,23 @@ mod tests {
         atomic_write(&p, b"one").unwrap();
         atomic_write(&p, b"two").unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "two");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_is_for_this_user_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("s3l-private-{}", random_hex(4)));
+        let p = dir.join("a.dat");
+        // over a file that others can read, with a temporary file left by a crash
+        atomic_write(&p, b"one").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(dir.join(format!("a.dat.tmp{}", std::process::id())), b"half").unwrap();
+        atomic_write_private(&p, b"two").unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "two");
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -32,7 +32,9 @@
 
 use kalamar_lib::installer::{self, InstallRequest, Installer, Snapshot, StepId};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -193,7 +195,9 @@ fn main() {
         }
     });
     let probe = Some(opt("--probe")).filter(|p| !p.is_empty()).map(PathBuf::from);
+    #[cfg(windows)]
     let hold_secs: u64 = opt("--hold").parse().unwrap_or(0);
+    #[cfg(windows)]
     let hold_at = opt("--hold-at");
     let lay = installer::Layout::new(&a[0]);
     let game_root = lay.game();

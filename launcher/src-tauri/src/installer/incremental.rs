@@ -116,9 +116,10 @@ pub struct NinjaRecords {
     pub secs: HashMap<String, f64>,
 }
 
-/// A path as the records are compared: `/`-separated, lower case (Windows paths are not case-sensitive).
+/// A path as the records are compared: on Windows `/`-separated and lower case (its paths are not case-sensitive);
+/// elsewhere unchanged, since the objects are looked up under that very path ([`stale_objects`]).
 pub fn norm(p: &str) -> String {
-    p.replace('\\', "/").to_ascii_lowercase()
+    if cfg!(windows) { p.replace('\\', "/").to_ascii_lowercase() } else { p.to_string() }
 }
 
 /// `.ninja_log` (format v5 to v7): `start end mtime output hash` per line, times in milliseconds. The last line of an
@@ -570,7 +571,7 @@ mod tests {
     fn reads_ninja_records() {
         let log = "# ninja log v7\n53\t14438\t816\tC:/X/build/obj/main/main_0002.o\tab\n10\t20\t1\tC:/X/build/obj/main/main_0002.o\tcd\n";
         let secs = parse_ninja_log(log);
-        assert_eq!(secs.get("c:/x/build/obj/main/main_0002.o"), Some(&0.01), "the last line of an output wins");
+        assert_eq!(secs.get(&norm("C:/X/build/obj/main/main_0002.o")), Some(&0.01), "the last line of an output wins");
         // A v4 deps log: two paths, one deps record, then a truncated record.
         let mut d = b"# ninjadeps\n".to_vec();
         d.extend(4u32.to_le_bytes());
@@ -594,13 +595,14 @@ mod tests {
         d.extend(12u32.to_le_bytes());
         d.extend(b"trun");
         let deps = parse_ninja_deps(&d).unwrap();
-        assert_eq!(deps["c:/x/build/obj/runtime/vk.o"], vec!["runtime/vk.c".to_string(), "runtime/vk.h".to_string()]);
+        assert_eq!(deps[&norm("C:/X/build/obj/runtime/vk.o")], vec!["runtime/vk.c".to_string(), "runtime/vk.h".to_string()]);
         assert!(parse_ninja_deps(b"# ninjalog\n\0\0\0\0").is_none());
     }
 
     #[test]
     fn stale_objects_follow_ninjas_rule() {
-        let root = std::env::temp_dir().join(format!("s3l-stale-{}", crate::util::random_hex(4)));
+        // (A capital letter, like the default install folder: the records must find the objects under it.)
+        let root = std::env::temp_dir().join(format!("s3l-Stale-{}", crate::util::random_hex(4)));
         let src = root.join("src");
         std::fs::create_dir_all(src.join("runtime")).unwrap();
         std::fs::create_dir_all(root.join("obj")).unwrap();
@@ -624,6 +626,12 @@ mod tests {
         at(&src.join("runtime/h.h"), std::time::SystemTime::now() + std::time::Duration::from_secs(5));
         assert_eq!(stale_objects(&n, &src), set(&[&obj("a.o"), &obj("gone.o")]));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn paths_keep_their_case_where_it_matters() {
+        let p = "/home/u/Kalamar/work/a.o";
+        assert_eq!(norm(p), if cfg!(windows) { "/home/u/kalamar/work/a.o" } else { p });
     }
 
     #[test]
