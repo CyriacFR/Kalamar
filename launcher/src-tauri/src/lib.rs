@@ -129,6 +129,11 @@ pub fn run() {
             }
             app.manage(presence);
             app.manage(commands::AppState::new(dir, cfg));
+            // Ctrl-C or the session ending stops a running installation's build tools too, not the launcher alone.
+            #[cfg(unix)]
+            if let Err(e) = app.state::<commands::AppState>().installer.cancel_on_end_signals() {
+                trace::mark(&format!("rust:end signals not watched: {e}"));
+            }
             // The window comes last: the page's first commands find the state in place. It opens where it was left.
             trace::mark("rust:setup state ready");
             shell::create_main_window(app, &dir2)?;
@@ -269,7 +274,8 @@ pub fn run() {
             match event {
                 // Closing the window during an installation: the page asks whether to keep it running (minimized) or to
                 // stop it (resumable); it is never cut off silently. With a game update chosen for "when the launcher
-                // closes", the window goes, the icon stays in the notification area and the update runs.
+                // closes", the window goes, the icon stays in the notification area and the update runs (not on
+                // Windows: no icon, the window is minimized).
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     let st = window.state::<commands::AppState>();
                     if st.installer.active() {

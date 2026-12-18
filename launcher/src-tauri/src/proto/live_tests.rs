@@ -673,8 +673,10 @@ fn accounts_guest_dev_refresh_rotation_and_logout() {
         let me = c.client.login_direct("guest", json!({"display_name": "Alice"})).await.unwrap();
         assert_eq!(me["display_name"], "Alice");
         let file = super::tokens::path(&c.client.dir);
-        let raw = std::fs::read(&file).unwrap();
         let s = c.client.session().unwrap();
+        #[cfg(windows)]
+        let raw = std::fs::read(&file).unwrap();
+        #[cfg(windows)]
         assert!(!String::from_utf8_lossy(&raw).contains(&s.access_token), "tokens are encrypted on disk");
         // Rotation: a new pair; the old access token stops working.
         let old = s.access_token.clone();

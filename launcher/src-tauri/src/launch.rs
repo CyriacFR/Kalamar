@@ -222,23 +222,61 @@ struct Shared {
 pub const RESTART_LINE: &str = "restarting so the game loads the new save";
 
 /// The script of [`kill_same_exe`]: its values come from its environment.
+#[cfg(windows)]
 const KILL_SCRIPT: &str = "Get-CimInstance Win32_Process -Filter \"Name='splat3.exe'\" | Where-Object { $_.ExecutablePath -eq $env:KLM_KILL_PATH -and $_.CommandLine -and $_.CommandLine.Contains($env:KLM_KILL_NEEDLE) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }";
 
 /// Ends every process running exactly this executable whose command line holds `needle` (the restarted game is not our
 /// child; the needle is its `--profile` folder, which tells two instances apart). Matches on the full path, so another
 /// build of the game is never touched.
 fn kill_same_exe(exe: &Path, needle: &str) {
-    let mut cmd = Command::new(crate::winutil::system_exe(r"WindowsPowerShell\v1.0\powershell.exe"));
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", KILL_SCRIPT]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    // The path and the needle reach the script as environment variables, never inside its text: no quoting to get
-    // right (PowerShell also takes the typographic quotes U+2018 to U+201B as quotes).
-    cmd.env("KLM_KILL_PATH", exe.as_os_str()).env("KLM_KILL_NEEDLE", needle);
+    #[cfg(not(windows))]
+    {
+        for pid in crate::installer::sys::pids_of_image(exe) {
+            if pid != std::process::id() && has_argument(pid, needle) {
+                signal(pid, libc::SIGKILL);
+            }
+        }
+    }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
+        let mut cmd = Command::new(crate::winutil::system_exe(r"WindowsPowerShell\v1.0\powershell.exe"));
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", KILL_SCRIPT]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        // The path and the needle reach the script as environment variables, never inside its text: no quoting to get
+        // right (PowerShell also takes the typographic quotes U+2018 to U+201B as quotes).
+        cmd.env("KLM_KILL_PATH", exe.as_os_str()).env("KLM_KILL_NEEDLE", needle);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let _ = cmd.status();
     }
-    let _ = cmd.status();
+}
+
+/// One of the arguments of the process `pid` is exactly `arg` (`/proc/<pid>/cmdline`: the arguments, each ended by a NUL).
+#[cfg(not(windows))]
+fn has_argument(pid: u32, arg: &str) -> bool {
+    std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| c.split(|b| *b == 0).any(|a| a == arg.as_bytes()))
+}
+
+/// Sends a signal to one process, which the caller has just matched by its executable. `true` when it was sent.
+#[cfg(not(windows))]
+fn signal(pid: u32, sig: libc::c_int) -> bool {
+    // A process id of 0 or below would mean a group of processes.
+    let Some(pid) = libc::pid_t::try_from(pid).ok().filter(|p| *p > 0) else { return false };
+    // SAFETY: a plain signal to one process; no memory is involved.
+    unsafe { libc::kill(pid, sig) == 0 }
+}
+
+/// Asks the game of `exe` to close: `SIGTERM`, which SDL hands to the game like a click on its window's close button (it then
+/// ends by itself). To one process only, found among those that run exactly `exe`: the started one (`pid`), else the one
+/// with `needle` (the `--profile` folder) as an argument, the game that restarted itself; never the second local player's.
+/// The status keeps the pid of a process that has ended, which another program may have by now: hence the check.
+#[cfg(not(windows))]
+fn request_close(pid: Option<u32>, exe: &Path, needle: Option<&str>) -> bool {
+    let running = crate::installer::sys::pids_of_image(exe);
+    let target = pid.filter(|p| running.contains(p)).or_else(|| needle.and_then(|n| running.into_iter().find(|p| has_argument(*p, n))));
+    target.is_some_and(|p| signal(p, libc::SIGTERM))
 }
 
 pub type Notifier = Arc<dyn Fn(&GameStatus) + Send + Sync>;
@@ -295,6 +333,8 @@ impl GameManager {
         let mut cmd = Command::new(&spec.exe);
         cmd.args(&spec.args).current_dir(&spec.cwd).stdin(Stdio::null()).stdout(out).stderr(err);
         apply_env(&mut cmd, &spec.env_remove, &spec.env);
+        #[cfg(not(windows))]
+        crate::installer::sys::clean_child_env(&mut cmd);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -495,8 +535,17 @@ impl GameCloser for GameManager {
         // The game ends because the launcher asked: its exit is not a crash (no failure tail, no "abnormal").
         g.stop_requested = true;
         let (pid, exe) = (g.status.pid, g.exe.clone());
+        #[cfg(not(windows))]
+        let needle = g.needle.clone();
         drop(g);
-        exe.is_some_and(|e| crate::winutil::request_close(pid, &e))
+        #[cfg(windows)]
+        {
+            exe.is_some_and(|e| crate::winutil::request_close(pid, &e))
+        }
+        #[cfg(not(windows))]
+        {
+            exe.is_some_and(|e| request_close(pid, &e, needle.as_deref()))
+        }
     }
     fn is_open(&self) -> bool {
         let s = self.status();
@@ -514,22 +563,28 @@ impl GameCloser for GameManager {
 mod tests {
     use super::*;
 
-    // The whole launch specification for a root of C:\work\game-root.
+    /// A path as the launch specification holds it (`display()`).
+    fn shown(p: &Path) -> String {
+        p.display().to_string()
+    }
+
+    // The whole launch specification for a game root.
     #[test]
     fn spec_of_a_plain_launch() {
         let root = Path::new(r"C:\work\game-root");
-        let spec = build_launch_spec(root, &install::userdata_dir(root), None, &["--seconds".into(), "30".into()], &[], "20261110-020318", "hub");
-        assert_eq!(spec.exe, Path::new(r"C:\work\game-root\build\splat3.exe"));
-        assert_eq!(spec.cwd, Path::new(r"C:\work\game-root\userdata")); // the working directory is the user data folder
-        assert_eq!(spec.args, vec!["--profile", r"C:\work\game-root\userdata\profile", "--seconds", "30"]); // --profile, then the extra arguments
-        assert_eq!(spec.stderr_log, Path::new(r"C:\work\game-root\userdata\logs\run-20261110-020318.log"));
-        assert_eq!(spec.stdout_log, Path::new(r"C:\work\game-root\userdata\logs\run-20261110-020318.log.out"));
+        let userdata = install::userdata_dir(root);
+        let spec = build_launch_spec(root, &userdata, None, &["--seconds".into(), "30".into()], &[], "20261110-020318", "hub");
+        assert_eq!(spec.exe, install::exe_path(root));
+        assert_eq!(spec.cwd, userdata); // the working directory is the user data folder
+        assert_eq!(spec.args, vec!["--profile".to_string(), shown(&userdata.join("profile")), "--seconds".into(), "30".into()]); // --profile, then the extra arguments
+        assert_eq!(spec.stderr_log, userdata.join("logs").join("run-20261110-020318.log"));
+        assert_eq!(spec.stdout_log, userdata.join("logs").join("run-20261110-020318.log.out"));
         let env: std::collections::BTreeMap<_, _> = spec.env.iter().cloned().collect();
-        assert_eq!(env["TOTK_SHADER_CACHE"], r"C:\work\game-root\userdata\shader-cache");
-        assert_eq!(env["TOTK_PIPELINE_CACHE"], r"C:\work\game-root\userdata\pipeline-cache.bin");
-        assert_eq!(env["TOTK_ROMFS_PROOF_DIR"], r"C:\work\game-root\userdata");
-        assert_eq!(env["TOTK_XLATE"], r"C:\work\xlate\totk_xlate.exe"); // next to the game root
-        assert_eq!(env["TOTK_PROFILE_DIR"], r"C:\work\game-root\userdata\profile"); // keeps the launch inside this root's user data
+        assert_eq!(env["TOTK_SHADER_CACHE"], shown(&userdata.join("shader-cache")));
+        assert_eq!(env["TOTK_PIPELINE_CACHE"], shown(&userdata.join("pipeline-cache.bin")));
+        assert_eq!(env["TOTK_ROMFS_PROOF_DIR"], shown(&userdata));
+        assert_eq!(env["TOTK_XLATE"], shown(&install::translator_path(root, None))); // next to the game root
+        assert_eq!(env["TOTK_PROFILE_DIR"], shown(&userdata.join("profile"))); // keeps the launch inside this root's user data
         // the launcher shows the Discord presence, the game it starts stays quiet
         assert_eq!(env["SPLAT3_DISCORD_PRESENCE"], "launcher");
         assert_eq!(spec.env.len(), 6);
@@ -551,11 +606,12 @@ mod tests {
         assert_eq!(env["TOTK_XLATE"], r"D:\tools\xlate.exe");
         assert_eq!(env["TOTK_LAN"], "lan");
         // a second instance: its own working directory, logs, caches and profile folder, same translator
-        assert_eq!(spec.cwd, Path::new(r"C:\w\r\userdata-p2"));
-        assert_eq!(env["TOTK_PROFILE_DIR"], r"C:\w\r\userdata-p2\profile");
-        assert_eq!(env["TOTK_SHADER_CACHE"], r"C:\w\r\userdata-p2\shader-cache");
-        assert_eq!(spec.args, vec!["--profile", r"C:\w\r\userdata-p2\profile"]);
-        assert!(spec.stderr_log.starts_with(r"C:\w\r\userdata-p2\logs"));
+        let ud = Path::new(r"C:\w\r\userdata-p2");
+        assert_eq!(spec.cwd, ud);
+        assert_eq!(env["TOTK_PROFILE_DIR"], shown(&ud.join("profile")));
+        assert_eq!(env["TOTK_SHADER_CACHE"], shown(&ud.join("shader-cache")));
+        assert_eq!(spec.args, vec!["--profile".to_string(), shown(&ud.join("profile"))]);
+        assert!(spec.stderr_log.starts_with(ud.join("logs")));
         assert!(spec.env_remove.iter().any(|v| v == "SPLAT3_START") && spec.env_remove.iter().any(|v| v == "SPLAT3_LAN"));
         // every launch, the second player's too, keeps the game off Discord's pipe; an inherited test pipe name goes
         assert_eq!(env["SPLAT3_DISCORD_PRESENCE"], "launcher");
@@ -736,6 +792,55 @@ mod tests {
             }
         }
         assert_eq!(close_open_game(&Gone(true.into()), SHORT, SHORT).unwrap(), Closed::Forced);
+    }
+
+    /// The shell stands in for the game: it ends at the first `SIGTERM`, as the game does through SDL.
+    #[cfg(target_os = "linux")]
+    mod linux_process {
+        use super::*;
+        use std::os::unix::process::ExitStatusExt;
+
+        const LOOP: &str = "while :; do sleep 0.1; done";
+
+        #[test]
+        fn a_solo_game_ends_by_itself_when_asked() {
+            let dir = std::env::temp_dir().join(format!("s3l-term-{}", util::random_hex(4)));
+            let cwd = dir.join("userdata");
+            std::fs::create_dir_all(cwd.join("logs")).unwrap();
+            let spec = LaunchSpec {
+                exe: PathBuf::from("/bin/sh"),
+                cwd: cwd.clone(),
+                args: vec!["-c".into(), LOOP.into()],
+                env: Vec::new(),
+                env_remove: Vec::new(),
+                stderr_log: cwd.join("logs").join("run-t.log"),
+                stdout_log: cwd.join("logs").join("run-t.log.out"),
+                mode: "hub".into(),
+            };
+            let m = GameManager::new();
+            m.launch(&spec, Arc::new(|_| {})).unwrap();
+            assert_eq!(close_open_game(&m, Duration::from_secs(10), Duration::from_secs(5)).unwrap(), Closed::Clean);
+            let s = m.status();
+            assert!(s.state == RunState::Exited && s.stopped_by_user && !s.abnormal, "closed by the launcher is not a crash: {s:?}");
+            // its process id is not used once the process is gone
+            assert!(!request_close(s.pid, &spec.exe, None));
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn a_restarted_game_is_found_by_its_profile_folder_only() {
+            let exe = Path::new("/bin/sh");
+            let needle = format!("/nowhere/{}/userdata/profile", util::random_hex(8));
+            let mut game = Command::new(exe).args(["-c", LOOP, "sh", "--profile", &needle]).stdin(Stdio::null()).spawn().unwrap();
+            // the arguments can be read a moment after the start
+            assert!(wait_until(Duration::from_secs(5), || has_argument(game.id(), &needle)));
+            // the pid of a process that runs another program, and another profile folder (the second player's)
+            assert!(!request_close(Some(std::process::id()), exe, Some(&format!("{needle}-p2"))));
+            assert!(!request_close(None, exe, None));
+            assert!(game.try_wait().unwrap().is_none(), "left running");
+            assert!(request_close(Some(std::process::id()), exe, Some(&needle)));
+            assert_eq!(game.wait().unwrap().signal(), Some(libc::SIGTERM));
+        }
     }
 
     #[cfg(windows)]

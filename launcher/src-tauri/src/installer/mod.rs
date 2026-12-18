@@ -45,6 +45,17 @@ use std::time::{Duration, Instant};
 
 pub const GAME_DIR: &str = gamever::CURRENT.game_dir;
 pub const TARGET: &str = gamever::CURRENT.target;
+/// Executable suffix: `.exe` on Windows, nothing on Linux (`build_game.py` names the target's executable
+/// `splat3` + `.exe` only on Windows).
+pub const EXE_SUFFIX: &str = if cfg!(windows) { ".exe" } else { "" };
+pub const GAME_STEM: &str = "splat3";
+pub const XLATE_STEM: &str = "totk_xlate";
+pub const HACTOOL_STEM: &str = "hactool";
+
+/// A program's file name with the platform's suffix (`splat3` → `splat3.exe` on Windows, `splat3` on Linux).
+pub fn exe_name(stem: &str) -> String {
+    format!("{stem}{EXE_SUFFIX}")
+}
 pub const STATE_FILE: &str = "kalamar-install.json";
 pub const MNG_URL: &str = "https://github.com/ly05010419/MacNativeGames.git";
 pub const MNG_PIN: &str = "d1509b4b62211265fad5449cf53cc9f13484ecc5";
@@ -130,6 +141,8 @@ pub enum Toolchain {
     Portable,
     /// MSYS2 UCRT64 in `C:\msys64`: kept by an install whose objects were compiled with it, while it is complete.
     Msys2,
+    /// The system's clang, lld, Ninja and libraries (`clang`, `ld.lld`, `ninja`, SDL3, Opus, libvpx, zstd): Linux.
+    System,
 }
 
 impl Toolchain {
@@ -138,6 +151,7 @@ impl Toolchain {
         match self {
             Toolchain::Portable => portable::toolchain_id(),
             Toolchain::Msys2 => "msys2".into(),
+            Toolchain::System => "system".into(),
         }
     }
 }
@@ -175,8 +189,16 @@ impl Layout {
     pub fn venv(&self) -> PathBuf {
         self.work().join("venv")
     }
+    /// The Python of an older install's virtual environment (`work\venv\Scripts\python.exe`, `work/venv/bin/python3`).
     pub fn venv_py(&self) -> PathBuf {
-        self.venv().join("Scripts").join("python.exe")
+        #[cfg(windows)]
+        {
+            self.venv().join("Scripts").join("python.exe")
+        }
+        #[cfg(not(windows))]
+        {
+            self.venv().join("bin").join("python3")
+        }
     }
     /// The Python the steps run: the portable one in `tools\python` when it is there, else an older install's virtual
     /// environment.
@@ -187,13 +209,13 @@ impl Layout {
     pub fn tools(&self) -> PathBuf {
         portable::tools(&self.root)
     }
-    /// hactool as the launcher ships it (`prebuilt`), in `tools\bin`.
+    /// hactool, built (`build_hactool.py`) or shipped with the launcher (`prebuilt`), in `tools/bin`.
     pub fn hactool(&self) -> PathBuf {
-        portable::bin_dir(&self.root).join("hactool.exe")
+        portable::bin_dir(&self.root).join(exe_name(HACTOOL_STEM))
     }
     /// hactool as installs before the shipped one built it (`tools/build_hactool.py`).
     pub fn hactool_built(&self) -> PathBuf {
-        self.src().join("toolchain").join("hactool").join("hactool.exe")
+        self.src().join("toolchain").join("hactool").join(exe_name(HACTOOL_STEM))
     }
     pub fn kit_tools(&self) -> PathBuf {
         self.src().join("kit-tools")
@@ -214,7 +236,7 @@ impl Layout {
         self.game().join("build")
     }
     pub fn game_exe(&self) -> PathBuf {
-        self.build().join("splat3.exe")
+        self.build().join(exe_name(GAME_STEM))
     }
     pub fn userdata(&self) -> PathBuf {
         self.game().join("userdata")
@@ -223,7 +245,11 @@ impl Layout {
         self.work().join("xlate")
     }
     pub fn xlate_exe(&self) -> PathBuf {
-        self.xlate().join("totk_xlate.exe")
+        self.xlate().join(exe_name(XLATE_STEM))
+    }
+    /// Where the translator is built from source, until it replaces the one in `xlate`.
+    pub fn xlate_new(&self) -> PathBuf {
+        self.work().join("xlate.new")
     }
     pub fn nuget(&self) -> PathBuf {
         self.work().join("nuget")
@@ -274,6 +300,7 @@ impl Layout {
             self.build().join("obj"),
             self.mng(),
             self.nuget(),
+            self.xlate_new(),
             self.xlate().join("ryujinx"),
             self.xlate().join("xlate"),
             self.xlate().join("publish"),
@@ -556,6 +583,7 @@ enum Flow {
 }
 
 /// The work of a step run in a thread beside the others: it gets the stop flag and the step's progress.
+#[cfg(windows)]
 type BgWork = Box<dyn FnOnce(&AtomicBool, &Mutex<Prog>) -> StepResult + Send>;
 
 /// A step running beside the others.
@@ -632,12 +660,18 @@ impl Installer {
         g.snap.install_dir.as_ref().and(g.snap.game_root.as_ref()).map(PathBuf::from)
     }
 
-    /// The executable (or the translator) of the game in `root` is being replaced at this moment.
+    /// The executable (or the translator) of the game in `root` is being replaced at this moment, or `root` is the
+    /// previous version's game whose save is being taken over.
     pub fn replacing(&self, root: &Path) -> bool {
         let g = self.lock();
-        g.snap.active
-            && g.snap.replacing
-            && g.snap.game_root.as_deref().is_some_and(|r| r.trim_end_matches(['\\', '/']).eq_ignore_ascii_case(root.display().to_string().trim_end_matches(['\\', '/'])))
+        if !g.snap.active || !g.snap.replacing {
+            return false;
+        }
+        // Only the link leaves the previous version's game alone: it shares the translator, not the executable.
+        if g.snap.current != Some(StepId::Compile) && g.snap.install_dir.as_deref().is_some_and(|i| gamever::is_previous_game_of(Path::new(i), root)) {
+            return true;
+        }
+        g.snap.game_root.as_deref().is_some_and(|r| r.trim_end_matches(['\\', '/']).eq_ignore_ascii_case(root.display().to_string().trim_end_matches(['\\', '/'])))
     }
 
     /// Asks the run to stop: the current command's process tree is killed (except a prerequisite installer, which is
@@ -655,6 +689,20 @@ impl Installer {
         for h in &g.halts {
             h.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// Stops a running installation when this process is asked to end ([`sys::on_end_signal`]): its process trees are
+    /// killed and the run gets a few seconds to record where it stopped and to delete the merge's temporary folder.
+    #[cfg(unix)]
+    pub fn cancel_on_end_signals(&self) -> std::io::Result<()> {
+        let me = self.clone();
+        sys::on_end_signal(move || {
+            me.cancel();
+            let t = Instant::now();
+            while me.active() && t.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        })
     }
 
     /// Starts a run in a background thread. Refused while one is active.
@@ -739,6 +787,9 @@ struct Run {
     low_priority_now: bool,
     /// The merged game data is complete (`Snapshot::game_data`).
     game_data: bool,
+    /// What the system lacks for this run ([`Run::system_missing`]), asked once.
+    #[cfg(not(windows))]
+    system: std::cell::OnceCell<Vec<&'static str>>,
 }
 
 /// Default parallel compile jobs: every logical CPU (the extra jobs run on the second thread of each core; the compile
@@ -830,6 +881,8 @@ impl Run {
             pending_stop: None,
             low_priority_now: false,
             game_data: false,
+            #[cfg(not(windows))]
+            system: std::cell::OnceCell::new(),
         }
         .with_input_hashes()
         .with_toolchain()
@@ -839,8 +892,16 @@ impl Run {
     /// what the build needs (another compiler would recompile every object); anything else uses the portable toolchain.
     fn with_toolchain(mut self) -> Run {
         self.shipped = prebuilt::load(self.bundle_dir.as_deref());
-        let msys = self.state.toolchain == "msys2" || (self.state.toolchain.is_empty() && self.lay.built_with() == Some(Toolchain::Msys2));
-        self.toolchain = if msys && self.lay.objects_kept() && prereq::msys2_builds() { Toolchain::Msys2 } else { Toolchain::Portable };
+        #[cfg(windows)]
+        {
+            let msys = self.state.toolchain == "msys2" || (self.state.toolchain.is_empty() && self.lay.built_with() == Some(Toolchain::Msys2));
+            self.toolchain = if msys && self.lay.objects_kept() && prereq::msys2_builds() { Toolchain::Msys2 } else { Toolchain::Portable };
+        }
+        #[cfg(not(windows))]
+        {
+            // Linux builds with the system's clang/lld/ninja and libraries (engine/docs/building.md, "Linux").
+            self.toolchain = Toolchain::System;
+        }
         self
     }
 
@@ -848,9 +909,45 @@ impl Run {
         self.toolchain == Toolchain::Portable
     }
 
-    /// The RomFS merge reads the NCAs inside the NSPs: the hactool in place is the shipped one, which can.
+    /// The RomFS merge reads the NCAs inside the NSPs: the hactool in place is the shipped one, which can. Linux without
+    /// shipped tools builds it from the engine's source, always with `range.patch` (`build_hactool.py`), and
+    /// `s3_merge.py` checks that it really read them in place.
     fn merge_in_place(&self) -> bool {
-        self.shipped.as_ref().is_some_and(|t| t.manifest.hactool_ranges && t.has(prebuilt::HACTOOL))
+        match &self.shipped {
+            Some(t) => t.manifest.hactool_ranges && t.has(prebuilt::HACTOOL),
+            None => cfg!(not(windows)),
+        }
+    }
+
+    /// The steps this run still has to do with the system's tools.
+    #[cfg(not(windows))]
+    fn system_needs(&self) -> prereq::SystemNeeds {
+        let commit = self.commit();
+        let shipped = self.shipped.as_ref();
+        prereq::SystemNeeds {
+            compile: !self.is_done(StepId::Compile, &commit),
+            hactool: !self.is_done(StepId::Hactool, &commit) && !shipped.is_some_and(|t| t.has(prebuilt::HACTOOL)),
+            xlate: !self.is_done(StepId::Xlate, &commit) && !shipped.is_some_and(|t| t.translator_for(&self.xlate_hash)),
+            python: !steps::python_works(&self.lay.venv_py()),
+        }
+    }
+
+    /// What the system lacks for those steps.
+    #[cfg(not(windows))]
+    fn system_missing(&self) -> &[&'static str] {
+        self.system.get_or_init(|| prereq::system_missing(&self.system_needs()))
+    }
+
+    /// Nothing to install before this run (`Toolchain::System`, so never on Windows).
+    fn system_ready(&self) -> bool {
+        #[cfg(windows)]
+        {
+            false
+        }
+        #[cfg(not(windows))]
+        {
+            self.system_missing().is_empty()
+        }
     }
 
     fn commit(&self) -> String {
@@ -907,7 +1004,7 @@ impl Run {
     /// `Run::step_compile`).
     fn bg_before(&self, id: StepId) -> Option<StepId> {
         match id {
-            StepId::Prereqs if self.portable() => Some(StepId::Compile),
+            StepId::Prereqs => Some(StepId::Compile),
             StepId::Romfs => Some(StepId::Xlate),
             _ => None,
         }
@@ -1027,6 +1124,7 @@ impl Run {
             match self.toolchain {
                 Toolchain::Portable => format!("portable ({}) in {}", portable::toolchain_id(), self.lay.tools().display()),
                 Toolchain::Msys2 => "MSYS2 UCRT64 (the objects in place were compiled with it)".into(),
+                Toolchain::System => "the system's clang, lld, Ninja and libraries (nothing downloaded)".into(),
             },
             match &self.shipped {
                 Some(t) => format!(", shipped hactool and translator (engine {})", &t.manifest.engine_commit[..t.manifest.engine_commit.len().min(12)]),
@@ -1418,7 +1516,7 @@ impl Run {
         let key = incremental::compile_key(&self.archive, TARGET, &self.lay.romfs_identity());
         // The compiler is an input too; MSYS2 builds keep the digest they were recorded with before it was.
         match self.toolchain {
-            Toolchain::Msys2 => key,
+            Toolchain::Msys2 | Toolchain::System => key,
             Toolchain::Portable => bundle::sha256_hex(format!("{key}\0{}", portable::toolchain_id()).as_bytes()),
         }
     }
@@ -1467,7 +1565,10 @@ impl Run {
             toolchain_changed: self.lay.objects_kept() && self.lay.built_with().is_some_and(|t| t != self.toolchain),
             jobs: self.jobs,
         };
-        let prefix = |p: &Path| format!("{}/", incremental::norm(&p.display().to_string()).trim_end_matches('/'));
+        // `build_game.py` resolves links before it names its files: a home folder behind one (`/home` to `/var/home`) is
+        // resolved here too.
+        let real = |p: &Path| if cfg!(windows) { p.to_path_buf() } else { std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()) };
+        let prefix = |p: &Path| format!("{}/", incremental::norm(&real(p).display().to_string()).trim_end_matches('/'));
         // A lift always does the same work: this PC's last one says how long it takes. The compile's own records give
         // its durations object by object.
         let lift_secs = self
@@ -1498,6 +1599,7 @@ impl Run {
             StepId::Prereqs => match self.toolchain {
                 Toolchain::Portable => portable::toolchain_ready(&l.root),
                 Toolchain::Msys2 => true,
+                Toolchain::System => self.system_ready(),
             },
             StepId::Sources => {
                 bundle::load_marker(&l.src()).is_some_and(|m| m == commit)
@@ -1552,9 +1654,12 @@ impl Run {
         if self.portable() {
             dirs.push(portable::bin_dir(&self.lay.root));
             dirs.push(portable::python_dir(&self.lay.root));
-        } else {
+        } else if cfg!(windows) {
             let msys = Path::new(prereq::MSYS_ROOT);
             dirs.extend([msys.join("ucrt64").join("bin"), msys.join("usr").join("bin")]);
+        } else {
+            // Linux: the install's own Python environment, then the system's tools.
+            dirs.push(self.lay.venv().join("bin"));
         }
         for t in ["git", "dotnet"] {
             if let Some(d) = self.tool_path(t).and_then(|p| p.parent().map(Path::to_path_buf)) {
@@ -1567,6 +1672,7 @@ impl Run {
         if let Ok(p) = std::env::join_paths(dirs) {
             cmd.env("PATH", p);
         }
+        sys::clean_child_env(cmd);
         cmd.env_remove("PYTHONPATH").env_remove("PYTHONHOME").env("PYTHONNOUSERSITE", "1");
         cmd.env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
             .env("DOTNET_NOLOGO", "1")
@@ -1654,6 +1760,7 @@ impl Run {
 
     /// Runs `work` in a thread beside the next steps (the toolchain download). `work` gets the stop flag and the step's
     /// progress.
+    #[cfg(windows)]
     fn spawn_background_work(&mut self, id: StepId, work: BgWork) -> StepResult {
         let before = self.bg_before(id).unwrap_or(StepId::Layout);
         let halt = Arc::new(AtomicBool::new(self.cancelled()));
@@ -1864,14 +1971,24 @@ impl Run {
     /// player, it never fails because of the game. Other games keep running. The time waited does not count as the
     /// step's work (its duration feeds this PC's estimates).
     fn wait_for_no_game(&mut self, id: StepId) -> Result<(), Fail> {
+        self.wait_closed(id, &[self.lay.game_exe()], "the new executable is put in place once it is closed")
+    }
+
+    /// The same for the games of previous versions still in this install: the player's data is copied from one.
+    fn wait_for_no_previous_game(&mut self, id: StepId) -> Result<(), Fail> {
+        let exes: Vec<PathBuf> = gamever::previous_games(&self.lay.root).iter().map(|(_, g)| crate::install::exe_path(g)).collect();
+        self.wait_closed(id, &exes, "its save is taken over once it is closed")
+    }
+
+    fn wait_closed(&mut self, id: StepId, exes: &[PathBuf], then: &str) -> Result<(), Fail> {
         let t0 = Instant::now();
         let mut waited = false;
-        while self.game_running() {
+        while exes.iter().any(|e| sys::count_image(e) > 0) {
             if self.cancelled() {
                 return Err(Fail::cancelled());
             }
             if !waited {
-                self.log("    waiting: the game of this install (splat3.exe) is open; the new executable is put in place once it is closed");
+                self.log(&format!("    waiting: the game of this install ({}) is open; {then}", exe_name(GAME_STEM)));
                 waited = true;
             }
             let elapsed = self.started.elapsed().as_secs_f64();
@@ -1972,6 +2089,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn layout_matches_the_kit() {
         let l = Layout::new(r"C:\I");
         assert_eq!(l.game(), Path::new(r"C:\I\work\splatoon3-12.0.1"));

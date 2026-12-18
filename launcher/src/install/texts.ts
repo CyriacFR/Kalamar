@@ -12,6 +12,9 @@ export function useW() {
   return { w, has, lang };
 }
 
+/** Whether the launcher runs on Linux, from the WebView's own name (there is no notification area icon there). */
+export const onLinux = () => navigator.userAgent.includes("Linux");
+
 /** "12 min 30 s", "45 s", "1 h 05". */
 export function fmtDuration(secs: number | null | undefined): string {
   if (secs == null || !Number.isFinite(secs)) return "—";

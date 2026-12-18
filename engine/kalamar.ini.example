@@ -203,9 +203,9 @@
 # Read at start.
 # render_scale = game
 # Scaling to the window when it is larger than the game resolution: fsr4 (AMD FSR 4.1, temporal: the sharpest, needs
-# AMD's FidelityFX upscaler runtime next to the executable), fsr3 (FSR 3.1, the same runtime picks the version it can
-# run), fsr (AMD FSR 1, spatial) or bilinear, and the sharpening from 0 (off) to 100. Changes while the game runs take
-# effect at once.
+# AMD's FidelityFX upscaler runtime next to the executable, see LINUX.md), fsr3 (FSR 3.1, the same runtime picks the
+# version it can run), fsr (AMD FSR 1, spatial) or bilinear, and the sharpening from 0 (off) to 100. Choosing 4.1 or 3.1
+# without that file runs FSR 1. Changes while the game runs take effect at once.
 # upscaler = fsr
 # sharpness = 80
 # Picture shape when the window's shape differs from the game resolution's (a 16:9 picture in a 21:9 fullscreen
