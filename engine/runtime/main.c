@@ -667,6 +667,12 @@ static void portable_paths(RtConfig *c) {
     c->profile = portable_path(exe, "TOTK_PROFILE_DIR", "profile", NULL, pp_profile, sizeof pp_profile, c->profile);
 }
 
+// Only for runs that start the game: the other modes are short, and the launcher runs some of them in the background.
+static void power_hold_game(void) {
+    char why[160];
+    if (plat_power_hold_game(why, sizeof why) >= 0) rt_log("power: %s", why);
+}
+
 int main(int argc, char **argv) {
     mem_init();   // first: claim the guest address space before anything else can land there; reads totk.ini
     // Before any library is loaded at run time (SDL's, the Vulkan loader's, Winsock): no DLL from the current
@@ -735,6 +741,7 @@ int main(int argc, char **argv) {
     log_open(!mode);
     if (!mode) {
         cfg.boot = cfg.seconds > 0;   // --seconds starts the game like --boot, with its checkpoints
+        power_hold_game();
         discord_init();   // the Rich Presence thread (discord_rpc.c); it reads totk.ini itself and idles while off
         playtime_init();  // the play time thread (playtime.c): the Game tab's play time across runs
         rt_boot();
@@ -774,6 +781,6 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "--probe-automatch")) return automatch_selftest();      // auto_match.c: the room logic
     if (!strcmp(mode, "--prepare-shaders")) return vk_pipeline_prepare_shaders();
     if (!strcmp(mode, "--warm-shaders")) return vk_pipeline_warm_shaders();
-    if (!strcmp(mode, "--boot")) { cfg.boot = 1; rt_boot(); return 0; }
+    if (!strcmp(mode, "--boot")) { cfg.boot = 1; power_hold_game(); rt_boot(); return 0; }
     return usage(argv[0]);
 }
