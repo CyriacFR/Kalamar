@@ -12,4 +12,8 @@ glslc --target-env=opengl triangle.vert -o "$tmp/vert.spv"
 glslc --target-env=opengl triangle.frag -o "$tmp/frag.spv"
 clang "${flags[@]}" replay_test.c gl_replay.c "$runtime/gfx_shader.c" -o "$tmp/replay" -lSDL3 -lGL -lcrypto
 cd "$tmp"
-./replay
+timeout --kill-after=5s 120s ./replay || {
+    status=$?
+    echo "OpenGL replay failed (exit $status, timeout 120s)" >&2
+    exit "$status"
+}

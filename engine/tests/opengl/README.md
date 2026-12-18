@@ -19,7 +19,9 @@ On WSLg with the Mesa D3D12 driver, also try
 GALLIUM_DRIVER=d3d12 bash tests/opengl/run.sh
 ```
 
-The runner returns nonzero on a failed check. It creates a hidden SDL window, which still requires a display.
+The runner uses GNU coreutils `timeout` to limit the replay process to 120 seconds, with five seconds
+for shutdown. Exit 124 indicates a timeout. Other failures also return nonzero.
+The test creates a hidden SDL window, which still requires a display.
 It does not link the Vulkan loader. Drivers without the compute extension must reject a compute program
 before dispatch. Look for the line reporting 96 compute results to confirm that compute actually ran.
 

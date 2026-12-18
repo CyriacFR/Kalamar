@@ -38,15 +38,29 @@ static const GfxShader *load_shader(const char *path, const char *json) {
 static GlPool secondary;
 static const GlPool *test_resolve(uint64_t address, uint64_t size) { return &secondary; }
 int main(void) {
-    if (!SDL_Init(SDL_INIT_VIDEO))
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        fprintf(stderr, "SDL video initialization failed: %s\n", SDL_GetError());
         return 2;
+    }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_Window *w = SDL_CreateWindow("Replay", 256, 144, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     SDL_GLContext context = w ? SDL_GL_CreateContext(w) : NULL;
-    if (!context || !SDL_GL_ExtensionSupported("GL_ARB_clip_control"))
+    if (!context) {
+        fprintf(stderr, "SDL OpenGL %s creation failed: %s\n", w ? "context" : "window", SDL_GetError());
+        if (w)
+            SDL_DestroyWindow(w);
+        SDL_Quit();
         return 2;
+    }
+    if (!SDL_GL_ExtensionSupported("GL_ARB_clip_control")) {
+        fprintf(stderr, "OpenGL replay requires GL_ARB_clip_control on %s\n", glGetString(GL_RENDERER));
+        SDL_GL_DestroyContext(context);
+        SDL_DestroyWindow(w);
+        SDL_Quit();
+        return 2;
+    }
     puts((const char *)glGetString(GL_RENDERER));
     printf("GL %s, compute extension %d\n", glGetString(GL_VERSION),
            SDL_GL_ExtensionSupported("GL_ARB_compute_shader"));
