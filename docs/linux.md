@@ -86,6 +86,13 @@ preparation step does not apply.
 `kalamar.ini` beside the executable controls the runtime, including the existing `low_memory` setting. Its effects
 depend on the GPU, driver and scene; measure memory and frame times on Linux before choosing a value.
 
+While it runs, the game asks power-profiles-daemon (or tuned's stand-in for it) to hold the desktop's `performance`
+power profile, and the desktop takes it back when the game ends. A desktop set to `power-saver` is left as it is. The
+log's `power:` line about the profile says what happened: it is held, the desktop has not answered yet (the request
+stands), it refused, or the service, the system bus or libdbus is missing or failed. Desktops allow this from the
+logged-in session, usually not over SSH: the log then says it was refused, and a CPU left on `balanced` can stay at its
+lowest clocks and cost a third of the frame rate.
+
 Run graphics probes and the game in the logged-in desktop session. Do not guess or replace another session's
 display variables. A headless shell may have no present-capable Vulkan queue even when the driver is installed.
 

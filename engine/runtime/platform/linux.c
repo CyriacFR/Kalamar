@@ -37,6 +37,7 @@
 #include <SDL3/SDL_clipboard.h>
 
 #include "platform.h"
+#include "linux_power.h"
 
 // The write-watch ABI of Linux 6.7 (uapi linux/fs.h and linux/userfaultfd.h), for headers older than it: the release
 // builds against the Steam Runtime's 5.10 headers and runs on newer kernels. The kernel refuses what it lacks at run time.
@@ -491,6 +492,8 @@ uint64_t plat_counter_hz(void) { return 1000000000u; }
 void plat_timer_1ms(void) { prctl(PR_SET_TIMERSLACK, 1000ul, 0, 0, 0); }
 
 int plat_power_full(void) { return -1; }
+
+int plat_power_hold_game(char *why, size_t n) { return linux_power_hold(why, n); }
 
 int plat_perf_core_setup(char *why, size_t n) {
     snprintf(why, n, "not done on Linux");
