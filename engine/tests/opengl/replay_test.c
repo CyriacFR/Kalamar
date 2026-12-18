@@ -140,6 +140,12 @@ int main(void) {
             p_clear_color green = {.index = i, .mask = 2, .rgba = {1, (i + 1) / 255.f, 0, 0}};
             b = put(b, OP_CLEAR_COLOR, &green, sizeof green);
         }
+        p_set_rt sparse = {.n = 8, .color = {[2] = targets + 6, [7] = targets + 7}};
+        b = put(b, OP_SET_RT, &sparse, sizeof sparse);
+        for (int i = 2; i <= 7; i += 5) {
+            p_clear_color green = {.index = i, .mask = 2, .rgba = {0, (i + 10) / 255.f, 0, 0}};
+            b = put(b, OP_CLEAR_COLOR, &green, sizeof green);
+        }
         p_set_rt revisit = {.n = 1, .color = {targets}};
         tex_t shared_depth = color;
         shared_depth.serial = 401;
@@ -163,7 +169,7 @@ int main(void) {
         tex_t scene_z = color;
         scene_z.serial = 406;
         scene_z.d.format = NVN_FORMAT_DEPTH32F;
-        p_set_rt scene_depth = {.depth = &scene_z};
+        p_set_rt scene_depth = {.n = 8, .depth = &scene_z};
         p_clear_ds scene_clear = {.depth = .1875f, .depth_mask = 1};
         b = put(b, OP_SET_RT, &scene_depth, sizeof scene_depth);
         b = put(b, OP_CLEAR_DS, &scene_clear, sizeof scene_clear);
@@ -498,7 +504,8 @@ int main(void) {
                 return 36;
             glBindFramebuffer(GL_READ_FRAMEBUFFER, target->fb);
             glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &value);
-            if (value != (0xffff0000u + i + (i < 6 ? ((6 - i) << 8) : 0)))
+            unsigned green = i < 6 ? 6 - i : i == 6 ? 12 : i == 7 ? 17 : 0;
+            if (value != (0xffff0000u + i + (green << 8)))
                 return 37;
             gl_queue_release(&queue, 100 + i);
             if (gl_queue_target(&queue, 100 + i))
@@ -506,6 +513,7 @@ int main(void) {
         }
         gl_queue_fini(&queue);
         puts("six draw buffers with independent masked clears passed");
+        puts("sparse color slots 2 and 7 and depth-only pass with eight empty slots passed");
         gl_pool_fini(&secondary);
         puts("queue target reuse, timestamps and uniform update passed");
     }

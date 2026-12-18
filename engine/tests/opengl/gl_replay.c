@@ -802,7 +802,7 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
     int ok = 0, width = 0, height = 0;
     GLuint vao, b[3], tex[6], multi = 0, depth_fb = 0;
     GlFrame depth_only = {0};
-    int colors = 0;
+    int colors = 0, primary = -1;
     size_t attachments[8] = {0};
     glDisable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);
@@ -936,12 +936,20 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
                 goto done;
             if (queue)
                 for (int j = 0; j < colors; j++)
-                    queue->targets[attachments[j]].valid = 1;
+                    if (attachments[j] != SIZE_MAX)
+                        queue->targets[attachments[j]].valid = 1;
             colors = 0;
+            primary = -1;
+            // Preserve fragment output locations across holes in the target list.
+            for (int j = 0; j < 8; j++)
+                attachments[j] = SIZE_MAX;
             for (int slot = 0; slot < a->n; slot++) {
                 const tex_t *color = a->color[slot];
-                if (!color)
-                    goto done;
+                if (!color) {
+                    if (!queue)
+                        goto done;
+                    continue;
+                }
                 const nvn_texdesc *d = &color->d;
                 const view_t *v = a->has_cview[slot] ? a->cview + slot : NULL;
                 unsigned level = v && v->set_levels ? v->base_level : 0;
@@ -1008,8 +1016,10 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
                     width = 1;
                 if (!height)
                     height = 1;
-                if (slot &&
-                    (queue->targets[attachments[0]].width != width || queue->targets[attachments[0]].height != height))
+                if (primary < 0)
+                    primary = slot;
+                else if (queue->targets[attachments[primary]].width != width ||
+                         queue->targets[attachments[primary]].height != height)
                     goto done;
                 if (width != frame->width || height != frame->height || frame->serial != color->serial ||
                     frame->format != format) {
@@ -1047,9 +1057,11 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
                     frame->depth_serial = 0;
                 }
                 glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex[0], 0);
-                colors++;
+                colors = slot + 1;
             }
             if (!colors) {
+                if (!a->depth)
+                    goto done;
                 unsigned l = a->has_dview && a->dview.set_levels ? a->dview.base_level : 0;
                 const nvn_texdesc *z = &a->depth->d;
                 if (l >= 32 || !z->width || !z->height || z->width > INT_MAX || z->height > INT_MAX)
@@ -1075,12 +1087,13 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
                 glBindFramebuffer(GL_FRAMEBUFFER, multi);
                 GLenum draw_buffers[8];
                 for (int i = 0; i < 8; i++) {
-                    draw_buffers[i] = GL_COLOR_ATTACHMENT0 + i;
-                    GLuint image = i < colors ? queue->targets[attachments[i]].color : 0;
-                    glFramebufferTexture2D(GL_FRAMEBUFFER, draw_buffers[i], GL_TEXTURE_2D, image, 0);
+                    GLuint image = attachments[i] != SIZE_MAX ? queue->targets[attachments[i]].color : 0;
+                    draw_buffers[i] = image ? GL_COLOR_ATTACHMENT0 + i : GL_NONE;
+                    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, image, 0);
                 }
                 glDrawBuffers(colors, draw_buffers);
-                frame = queue->targets + attachments[0];
+                glReadBuffer(GL_COLOR_ATTACHMENT0 + primary);
+                frame = queue->targets + attachments[primary];
             }
             write_targets(mask, colors);
             glEnable(GL_FRAMEBUFFER_SRGB);
@@ -1111,6 +1124,8 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
         case OP_CLEAR_COLOR: {
             ARG(p_clear_color);
             if (!frame || (unsigned)a->index >= (unsigned)colors)
+                goto done;
+            if (queue && attachments[a->index] == SIZE_MAX)
                 goto done;
             write_channels(a->mask);
             GLenum fmt = queue ? queue->targets[attachments[a->index]].format : frame->format;
@@ -1340,7 +1355,7 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
             ARG(p_copy_t2t);
             int copied = copy_color(queue, a);
             if (queue && colors)
-                frame = queue->targets + attachments[0];
+                frame = queue->targets + attachments[primary];
             if (!copied) {
                 if (a->src && a->dst)
                     fprintf(stderr, "copy formats %d to %d targets %d to %d flags %d\n", a->src->d.format,
@@ -1636,7 +1651,8 @@ done:
     ok = glGetError() == GL_NO_ERROR && ok;
     if (queue) {
         for (int i = 0; i < colors; i++)
-            queue->targets[attachments[i]].valid = ok;
+            if (attachments[i] != SIZE_MAX)
+                queue->targets[attachments[i]].valid = ok;
     } else if (frame)
         frame->valid = ok;
     return ok;
