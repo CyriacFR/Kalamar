@@ -6,6 +6,32 @@
 #include "nvn_api.h"
 #include <stdio.h>
 #include <limits.h>
+#include <string.h>
+
+// glClipControl maps the guest's top row to GL storage row zero. Applying
+// OriginUpperLeft to FragCoord would invert Y again relative to texelFetch.
+// Leave the shared shader untouched, including for later Vulkan use.
+static int fragment_origin(const uint32_t *code, size_t words, uint32_t **copy) {
+    enum { OpExecutionMode = 16, OriginUpperLeft = 7, OriginLowerLeft = 8 };
+    if (words < 5)
+        return 0;
+    for (size_t pos = 5; pos < words;) {
+        unsigned count = code[pos] >> 16;
+        if (!count || count > words - pos)
+            return 0;
+        if ((code[pos] & 0xffff) == OpExecutionMode && count == 3 && code[pos + 2] == OriginUpperLeft) {
+            if (!*copy) {
+                *copy = malloc(words * sizeof **copy);
+                if (!*copy)
+                    return 0;
+                memcpy(*copy, code, words * sizeof **copy);
+            }
+            (*copy)[pos + 2] = OriginLowerLeft;
+        }
+        pos += count;
+    }
+    return 1;
+}
 
 void gl_program_fini(GlProgram *p) {
     for (unsigned i = 0; i < 2; i++)
@@ -67,9 +93,14 @@ static int link_stages(GlProgram *out, const prog_t *guest, const GfxShader *vs,
                     glDeleteShader(shader);
                     goto fail;
                 }
-                code = patched;
             }
+        } else if (!compute && !fragment_origin(code, words, &patched)) {
+            free(patched);
+            glDeleteShader(shader);
+            goto fail;
         }
+        if (patched)
+            code = patched;
         glShaderBinary(1, &shader, GL_SHADER_BINARY_FORMAT_SPIR_V, code, (GLsizei)(words * 4));
         free(patched);
         if (glGetError() == GL_NO_ERROR)

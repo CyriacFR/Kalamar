@@ -33,7 +33,8 @@ before dispatch. Look for the line reporting 96 compute results to confirm that 
   masked clears, packed vertices, stencil writes, compressed blocks, buffer updates and presentation.
   It compares two full frames and checks interior and exterior pixels. The fragment shader reads a
   location omitted by the vertex shader. The center pixel checks that the shared SPIR-V helper
-  supplies the Maxwell default of (0, 0, 0, 1).
+  supplies the Maxwell default of (0, 0, 0, 1). Adjacent rows on either side of the center
+  check that fragment coordinates agree with texture storage when using upper-left clip control.
 - The compute test uses three dimensions, driver and compiler constants, a user uniform and a storage
   buffer with guards on both ends.
 
