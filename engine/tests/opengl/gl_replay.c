@@ -1177,8 +1177,10 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
             break;
         }
         case OP_CLEAR_DS: {
-            bindings.dirty = 1;
             ARG(p_clear_ds);
+            if (!render)
+                break;
+            bindings.dirty = 1;
             if (!has_depth)
                 goto done;
             if (has_stencil && a->stencil_mask) {

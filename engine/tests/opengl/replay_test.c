@@ -156,6 +156,12 @@ int main(void) {
         b = put(b, OP_SET_RT, &revisit, sizeof revisit);
         p_clear_ds depth_clear = {.depth = .25f, .depth_mask = 1, .stencil = 0xa5, .stencil_mask = 255};
         b = put(b, OP_CLEAR_DS, &depth_clear, sizeof depth_clear);
+        // A disabled pass must preserve both aspects for subsequent draws.
+        p_flag disable_render = {.value = 0}, enable_render = {.value = 1};
+        p_clear_ds suppressed = {.depth = 1.f, .depth_mask = 1, .stencil = 0, .stencil_mask = 255};
+        b = put(b, OP_RENDER_ENABLE, &disable_render, sizeof disable_render);
+        b = put(b, OP_CLEAR_DS, &suppressed, sizeof suppressed);
+        b = put(b, OP_RENDER_ENABLE, &enable_render, sizeof enable_render);
         revisit.color[0] = targets + 1;
         b = put(b, OP_SET_RT, &revisit, sizeof revisit);
         depth_clear.depth_mask = 0;
