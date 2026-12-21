@@ -101,7 +101,23 @@ static uint8_t to_byte(float f) { return (uint8_t)(f * 255.0f + 0.5f); }
 static int present_and_check(Source *s, int first, int i, int *w_out, int *h_out) {
     float rgba[4] = {(float)((i * 7) & 255) / 255.0f, (float)((i * 13) & 255) / 255.0f, (float)((i * 29) & 255) / 255.0f, 1.0f};
     if (!source_clear(s, first, rgba)) return 1;
-    vk_present_image(s->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_FORMAT_R8G8B8A8_UNORM, SRC_W, SRC_H, NULL);
+    if (i >= 0 && i < FRAMES && (i & 1)) {
+        uint64_t expected = vk_sync_reserve();
+        if (i == 3) {   // open upload batch, including the zero-held-bytes case
+            vk_upload_begin();
+            vk_upload_end();
+        }
+        uint64_t value = vk_present_blit(s->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                         VK_FORMAT_R8G8B8A8_UNORM, SRC_W, SRC_H, NULL);
+        if (i == 3) {
+            if (value || vk_sync_issued() >= expected) return 6;
+            value = vk_sync_submit(NULL, 0);
+        }
+        vk_present_flip();
+        if (value != expected || !vk_sync_fence_wait(value, 5000000000ull)) return 5;
+    } else {
+        vk_present_image(s->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_FORMAT_R8G8B8A8_UNORM, SRC_W, SRC_H, NULL);
+    }
     const uint8_t *px;
     int w, h;
     VkFormat fmt;
@@ -139,6 +155,11 @@ int probe_window(void) {
     vk_present_capture(1);
     Source s = {0};
     if (!source_create(&s)) return fail("source image");
+
+    // A skipped present can be the first submission, before any replay slot exists.
+    uint64_t skipped = vk_sync_reserve();
+    if (vk_sync_submit(NULL, 0) != skipped || !vk_sync_fence_wait(skipped, 5000000000ull))
+        return fail("skipped present timeline");
 
     int w = 0, h = 0;
     for (int i = 0; i < FRAMES; i++)
@@ -207,6 +228,7 @@ int probe_window(void) {
     if (rate < 60.0 * 0.995 || rate > 60.0 * 1.005) return fail("vsync rate");
 
     source_destroy(&s);
+    vk_sync_shutdown();
     vk_mem_shutdown();   // the upload pools vk_init made go before the allocator (VMA asserts on a live pool)
     vk_shutdown();
     long errors = vk_validation_errors_total();
