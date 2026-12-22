@@ -609,6 +609,11 @@ void input_direct_mouse_radial(int32_t dx,int32_t dy,float sensitivity,float cur
     (void)dx;(void)dy;(void)sensitivity;radial_calls++;cursor[0]=1;out[0]=456;out[1]=789;
 }
 static const char *script_path;
+const RtTarget rt_target={0};
+const char *cfg_value(const char *key) { (void)key; return "0"; }
+void rt_shot_request(const char *path) { (void)path; abort(); }
+void fn_census_mark(const char *name) { (void)name; abort(); }
+int mem_guest_readable(uint64_t a,uint64_t n) { (void)a;(void)n;abort(); }
 static uint64_t test_tick;
 static int64_t test_world=-1;
 const char *cfg_get(const char *key) {
@@ -640,6 +645,16 @@ int main(int argc,char **argv) {
     g_menu=0; input_direct_mouse_sample(1,&dx,&dy); assert(!dx && !dy);
     test_world=100000;
     for(int i=0;i<3;i++) script_apply(&buttons,left,right);
+    char immediate[]="A 2", delayed[]="+2 LSTICK 32767 0 1";
+    live_line(immediate,test_tick);
+    live_line(delayed,test_tick);
+    for (int i=0;i<4;i++,test_tick++) {
+        buttons=0; left[0]=0;
+        script_apply(&buttons,left,right);
+        assert(buttons==(i<2 ? 1ull<<B_A : 0));
+        assert(left[0]==(i==2 ? 32767 : 0));
+    }
+    puts("input: live controls work during timed playback while pre-world events stay inactive");
     rec=tmpfile(); assert(rec); rec_state=1;
     input_direct_mouse_sample(1,&dx,&dy); assert(dx==-100 && dy==50);
     rewind(rec); char line[128]; assert(fgets(line,sizeof line,rec));
@@ -709,7 +724,7 @@ def main():
         if args.deps:
             source.write_text(INPUT_HARNESS)
             script = folder / 'input.txt'
-            script.write_text('10 MOUSE 123 -45\n20 MOUSE 1000 0\n@100 MOUSE -100 50\n')
+            script.write_text('10 MOUSE 123 -45\n20 MOUSE 1000 0\n21 B 4\n@100 MOUSE -100 50\n')
             subprocess.run([args.cc, '-O2', '-flto', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', *(['-fuse-ld=lld', '-Wl,--exclude-all-symbols'] if os.name == 'nt' else []),
                             '-I', str(ROOT/'runtime'), '-I', str(args.deps), '-I', str(args.deps/'vma'),
                             str(source), *link, '-o', str(exe)], check=True)
