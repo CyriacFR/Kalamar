@@ -80,6 +80,7 @@ static int script_n, script_state;   // 0 not loaded, 1 loaded
 static int script_mixed;             // the script has timed lines: its untimed ones end where the world clock starts
 static int script_file_count;        // live and injected events are appended after the replay
 static int32_t script_mouse[2];      // one-shot raw counts, consumed by the camera hook; under lock
+static uint64_t script_mouse_tick;
 
 static int script_cap;
 
@@ -298,6 +299,7 @@ static void script_apply(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
             else rt_log("input: script frame %llu tick %llu: %s", (unsigned long long)fr, (unsigned long long)tick, e->text);
         }
         if (e->stick == 3) {
+            if (!script_mouse[0] && !script_mouse[1]) script_mouse_tick = tick;
             int64_t x = (int64_t)script_mouse[0] + e->x, y = (int64_t)script_mouse[1] + e->y;
             script_mouse[0] = (int32_t)(x < INT32_MIN ? INT32_MIN : x > INT32_MAX ? INT32_MAX : x);
             script_mouse[1] = (int32_t)(y < INT32_MIN ? INT32_MIN : y > INT32_MAX ? INT32_MAX : y);
@@ -1158,9 +1160,22 @@ static void mouse_gyro_key_get(void) {
     }
 }
 
+// A slow frame can exceed the physical mouse timeout before the game polls the sensor.
+// Keep the current and previous replay tick until the next read, unless input is blocked.
+static void gyro_script_take(int idle, int blocked, int32_t *x, int32_t *y) {
+    *x = *y = 0;
+    if (!script_mouse[0] && !script_mouse[1]) return;
+    if (!blocked && frame_step_ticks() - script_mouse_tick <= 1) {
+        if (idle) return;
+        *x = script_mouse[0];
+        *y = script_mouse[1];
+    }
+    script_mouse[0] = script_mouse[1] = 0;
+}
+
 // The counts to turn now: the script's one-shots and, while the cursor is captured, the mouse's. Counts that arrive while
 // the menu or a text entry has the input are dropped, so none turns the camera when it closes.
-static void mouse_gyro_collect(double *dx, double *dy) {
+static void mouse_gyro_collect(int idle, double *dx, double *dy) {
     int32_t x = 0, y = 0, sx = 0, sy = 0;
     if (mgb_on()) {   // the bench's simulated mouse alone (mgyro_bench.c); the real one and the script are dropped
         ikb_mouse_take(&x, &y);
@@ -1172,8 +1187,7 @@ static void mouse_gyro_collect(double *dx, double *dy) {
     }
     plat_mutex_lock(&lock);
     int blocked = g_block == 1 || g_menu == 1;
-    sx = script_mouse[0], sy = script_mouse[1];
-    script_mouse[0] = script_mouse[1] = 0;
+    gyro_script_take(idle, blocked, &sx, &sy);
     plat_mutex_unlock(&lock);
     int live = ikb_captured() && ikb_foreground() && input_cursor_allowed();
     ikb_mouse_take(&x, &y);
@@ -1241,7 +1255,7 @@ static void mouse_gyro_tick(uint64_t now) {
     double dt = mouse_gyro_prepare(&cfg, now);
     if (!mg_last_read || now - mg_last_read > MG_STALE_NS) {
         double dx, dy;
-        mouse_gyro_collect(&dx, &dy);
+        mouse_gyro_collect(1, &dx, &dy);
         mg.carry = 0;
     }
     if (!mg_last_push || now - mg_last_push >= MG_REST_NS) {
@@ -1277,7 +1291,7 @@ int input_mouse_gyro_read(MotionState *out, int max, uint64_t now) {
     if (mg_inited && input_mouse_gyro_on()) {
         MouseGyroCfg cfg;
         double dt = mouse_gyro_prepare(&cfg, now), dx, dy;
-        mouse_gyro_collect(&dx, &dy);
+        mouse_gyro_collect(0, &dx, &dy);
         // a frame's turn modulo a whole turn (measured: 2400 counts in one frame turned it 130 degrees the other way):
         // more than MG_FRAME_MAX_DEG of controller yaw waits for the next read; a reversal waits MG_REVERSE_HOLD reads
         dx = mgyro_frame_yaw(&mg, dx, MG_FRAME_MAX_DEG / (cfg.deg_per_count * cfg.scale_x), mgb_reverse_hold(MG_REVERSE_HOLD));
