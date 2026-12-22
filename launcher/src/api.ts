@@ -230,6 +230,9 @@ export const api = {
   game2Stop: () => call<void>("game2_stop"),
   lastRun: () => call<GameStatus | null>("last_run"),
   gameStop: () => call<void>("game_stop"),
+  shadersView: () => call<ShadersView>("shaders_view"),
+  shadersPrepare: () => call<ShadersProgress>("shaders_prepare"),
+  shadersStop: () => call<void>("shaders_stop"),
   openLogsFolder: () => call<string>("open_logs_folder"),
   readLogTail: (lines = 60) => call<string | null>("read_log_tail", { lines }),
   lanGenerateRoom: () => call<string>("lan_generate_room"),
@@ -426,6 +429,17 @@ export const installApi = {
 
 export function onInstallCloseRequested(cb: () => void): Promise<UnlistenFn> {
   return listen("installer-close-requested", () => cb());
+}
+
+// ---- shader preparation (src-tauri/src/shaders.rs) ------------------------------------------------------------------
+export interface ShadersProgress {
+  phase: "idle" | "list" | "translate" | "build" | "tidy"; done: number; of: number;
+  outcome: "done" | "stopped" | "failed" | "space" | null; started_at: number | null;
+}
+export interface ShadersView { needed: boolean; need_bytes: number; progress: ShadersProgress }
+
+export function onShadersProgress(cb: (p: ShadersProgress) => void): Promise<UnlistenFn> {
+  return listen<ShadersProgress>("shaders-progress", (e) => cb(e.payload));
 }
 
 export function onInstallProgress(cb: (s: InstallSnapshot) => void): Promise<UnlistenFn> {

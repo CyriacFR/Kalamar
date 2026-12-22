@@ -170,6 +170,22 @@ static void cache_path_init(void) {
     snprintf(P.cache_path, sizeof P.cache_path, "%s/pipeline-cache.bin", exe);
 }
 
+// NVIDIA's own shader cache (one folder for every program of the PC, 1 GB, the oldest files deleted first) had lost
+// what --prepare-shaders built by the end of the same run. Its driver takes another folder and size from these variables,
+// on Windows as on Linux, when the first Vulkan call loads it; other drivers ignore them. Ones the player set are left alone.
+void vk_pipeline_driver_cache_env(void) {
+    if (getenv("__GL_SHADER_DISK_CACHE_PATH")) return;
+    if (!P.cache_path[0]) cache_path_init();
+    char dir[sizeof P.cache_path + 16];
+    snprintf(dir, sizeof dir, "%s", P.cache_path);
+    char *cut = plat_last_sep(dir);
+    if (!cut) return;
+    strcpy(cut + 1, "driver-cache");
+    plat_file_mkdir_p(dir);
+    if (!plat_dir_exists(dir) || !plat_setenv("__GL_SHADER_DISK_CACHE_PATH", dir)) return;
+    if (!getenv("__GL_SHADER_DISK_CACHE_SIZE")) plat_setenv("__GL_SHADER_DISK_CACHE_SIZE", "2147483648");
+}
+
 // Cache data whose header names another device or driver is dropped before Vulkan sees it. The log line says what was
 // read, whether the driver took it and how much it holds afterwards: a driver that keeps far less than it was given,
 // or a prebuild whose pipelines take tens of milliseconds each with a large cache (prebuild_report), compiles again
@@ -3393,7 +3409,13 @@ static void lb_warm_prepared(const char *dir) {
     for (int i = 0; i < cpus && i < JR_SLOTS; i++)
         if ((t[k] = plat_thread_new(lb_warm_worker, (void *)(intptr_t)k, "lib warm"))) k++;
     if (!k) lb_warm_worker((void *)(intptr_t)0);
-    for (int i = 0; i < k; i++) plat_thread_join(t[i]);
+    for (int i = 0; i < k; i++)
+        while (!plat_thread_join_ns(t[i], 500000000u)) {
+            plat_mutex_lock(&LB.stat);
+            uint64_t d = LB.done;
+            plat_mutex_unlock(&LB.stat);
+            gfx_prepare_progress("build", (size_t)d, n);
+        }
     if (SK.journal) plat_file_close(SK.journal), SK.journal = NULL, plat_file_delete(jp);   // every build returned
     lb_report("preparation done");
     // with gpl off only compute variants are built: say so, rather than count the skipped ones as built
@@ -3425,8 +3447,17 @@ int vk_pipeline_prepare_shaders(void) {
     int cpus = (int)plat_cpu_usable();
     const char *pe = cfg_get("TOTK_PREWARM_XLATE");   // no fixed default: half the CPUs, at most 16, when unset
     int procs = pe && *pe ? atoi(pe) : cpus / 2 > 16 ? 16 : cpus / 2;
-    int rc = gfx_shader_prepare_seed(dir, cpus, procs < 1 ? 1 : procs);
+    char ans[PLAT_PATH_MAX * 2 + 32], prg[PLAT_PATH_MAX * 2 + 32];
+    snprintf(ans, sizeof ans, "%s/seed-answers.bin", dir);
+    int own = !plat_file_exists(ans);   // no list from tools/prepare_shaders.py: one from the user's game files
+    int rc = own && !shader_seed_write(dir);
+    if (rc) fprintf(stderr, "prepare-shaders: no list of the game's shaders\n");
+    else rc = gfx_shader_prepare_seed(dir, own ? GFX_OWN_LIST : "seed", cpus, procs < 1 ? 1 : procs);
+    snprintf(ans, sizeof ans, "%s/" GFX_OWN_LIST "-answers.bin", dir);
+    snprintf(prg, sizeof prg, "%s/" GFX_OWN_LIST "-programs.bin", dir);
+    if (own) plat_file_delete(ans), plat_file_delete(prg);
     if (!rc) lb_warm_prepared(dir);
+    if (!rc) gfx_shader_fold_now();
     return rc;
 }
 

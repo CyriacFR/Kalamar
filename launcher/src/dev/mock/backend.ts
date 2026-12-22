@@ -22,6 +22,7 @@
 //   &iwarn=outside_profile,ram_low (warnings of a running install's checks)
 //   &relays=1 (1.1.9: several relays; the Account tab shows their measurement in every state, ending after 3 s)
 //   &stages=none (no game data: no stage pictures or names, the cards are neutral and the room form has its list)
+//   &shaders=todo|running|stopped|failed|space (the preparation of the game's visual effects offered on Play)
 //   &lup=uptodate|never|available|beta|downloading|ready|blocked|relay|installer|elsewhere|readonly|saved|error|integrity|
 //        untrusted|rate|updated|rolledback|restarting|later (the launcher's own update; absent: a build without an update
 //        repository, nothing shown; "later": put off, the bar is hidden and the Settings entry has its dot)
@@ -69,6 +70,7 @@ const S = {
   profile: q.get("profile"),
   gear: q.get("gear"),
   launchfail: q.get("launchfail"),
+  shaders: q.get("shaders"),
   pm: q.get("pm"),
   wiz: q.get("wiz"),
   ver: q.get("ver") === "old",
@@ -259,6 +261,8 @@ function snapshot(at: number, outcome: string | null = null): any {
 }
 const AT: Record<string, number> = { early: 3, merge: 7, compile: 8, link: 8, waitgame: 8 };
 // "failed" and "done" open on a running install that ends a moment later (the wizard follows the events).
+let shaders: any = S.shaders === "running" ? { phase: "translate", done: 9120, of: 22033, outcome: null, started_at: now() - 90 }
+  : { phase: "idle", done: 0, of: 0, outcome: S.shaders && S.shaders !== "todo" ? S.shaders : null, started_at: null };
 let snap: any = S.install === "running" ? snapshot(AT[S.ist] ?? 7) : S.install === "failed" ? snapshot(8) : S.install === "done" ? snapshot(13) : { ...snapshot(0), active: false };
 let ending = false;
 function endSoon() {
@@ -780,6 +784,12 @@ export async function handle(cmd: string, args: any): Promise<any> {
       setTimeout(() => emit("game-status", game), 10);
       return null;
     case "game_focus": return true;
+    case "shaders_view": return { needed: !!S.shaders, need_bytes: 5 * 2 ** 30, progress: shaders };
+    case "shaders_prepare": shaders = { ...shaders, phase: "translate", done: 0, of: 22033, outcome: null, started_at: now() }; return shaders;
+    case "shaders_stop":
+      shaders = { ...shaders, phase: "idle", done: 0, of: 0, outcome: "stopped" };
+      setTimeout(() => emit("shaders-progress", shaders), 10);
+      return null;
     case "open_logs_folder": return status.logs_dir;
     case "read_log_tail": return LOG_TAIL;
     case "settings_schema": return schema;

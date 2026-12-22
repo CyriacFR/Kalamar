@@ -575,6 +575,16 @@ static GfxShader *mem_insert(GfxShader *s) {
     return s;
 }
 
+// Preparation: a shader whose files are written and that nothing else refers to leaves memory.
+static void mem_drop(GfxShader *s) {
+    plat_mutex_lock(&cache_lock);
+    GfxShader **at = &buckets[(s->key[0] | s->key[1] << 8) % BUCKETS];
+    while (*at && *at != s) at = &(*at)->next;
+    if (*at) *at = s->next, n_keys--;
+    plat_mutex_unlock(&cache_lock);
+    shader_free(s);
+}
+
 static void key_hex(const uint8_t key[32], char out[65]) {
     static const char hex[] = "0123456789abcdef";
     for (int i = 0; i < 32; i++) out[i * 2] = hex[key[i] >> 4], out[i * 2 + 1] = hex[key[i] & 15];
@@ -1721,6 +1731,8 @@ typedef struct {
     int in_dir;
     uint64_t dup, deleted, kept;                           // loose_cleanup: duplicates seen, deleted; other loose files
     int cleanup;
+    int part, parts;                                       // tidy_worker: only the names of this share (parts 0: all)
+    volatile int64_t *seen;
 } FoldList;
 
 static int fold_cmp(const void *x, const void *y) {
@@ -1747,6 +1759,8 @@ static int fold_loose(const char *name, int kind, uint64_t size, void *ctx) {
     FoldList *l = ctx;
     FoldEnt e = {.loose = 1};
     if (kind != PLAT_FS_FILE || !size || size > (1u << 30) || !(e.kind = loose_kind(name, l->in_dir, e.name))) return 1;
+    if (l->parts && e.name[0] % l->parts != l->part) return 1;
+    if (l->seen) plat_inc64(l->seen);
     e.size = (uint32_t)size;
     if (l->cleanup) {
         // Only over a packed copy a reader accepts: a pack made by tools/pack_shader_cache.py can hold a file an
@@ -1867,9 +1881,8 @@ static int pack_tmp_drop(const char *name, void *ctx) {
 
 // After the prewarm: the loose files the open pack holds go, and the rest are folded into a new pack when there are
 // enough of them. On a thread of its own in background mode, so its disk reads and writes come after the game's.
-static void housekeeping(void *arg) {
-    (void)arg;
-    plat_thread_background(1);
+static void housekeeping(void *front) {   // front: the preparation, which waits for it
+    if (!front) plat_thread_background(1);
     double t0 = (double)plat_now_ms();
     FoldList l = {.cleanup = pack_n != 0};
     fold_list(&l);
@@ -1882,7 +1895,54 @@ static void housekeeping(void *arg) {
         pack_fold(&l);
     }
     free(l.e);
-    plat_thread_background(0);
+    if (!front) plat_thread_background(0);
+}
+
+static void tidy_worker(void *l) {
+    fold_list(l);
+}
+
+static int count_loose(const char *name, int kind, uint64_t size, void *ctx) {
+    size_t *n = strlen(name) > 64 ? ctx : NULL;
+    (void)size;
+    if (n && kind == PLAT_FS_FILE) ++*n;
+    return 1;
+}
+
+// Folds, takes the new pack into use, and deletes the loose files it holds (80,000 after a first preparation: a minute
+// of disk work that the first match would otherwise share).
+void gfx_shader_fold_now(void) {
+    static int front;
+    paths();
+    if (!cache_dir[0]) return;
+    housekeeping(&front);
+    if (pack_file) plat_file_close(pack_file);
+    free(pack_ix);
+    pack_file = NULL, pack_ix = NULL, pack_n = 0;
+    pack_open();
+    if (!pack_n) return;
+    char dir[PATH_CAP + 8];
+    size_t of = 0;
+    plat_fs_list(cache_dir, count_loose, &of);
+    snprintf(dir, sizeof dir, "%s/in", cache_dir);
+    plat_fs_list(dir, count_loose, &of);
+    double t0 = (double)plat_now_ms();
+    volatile int64_t seen = 0;
+    FoldList l[4];
+    PlatThread *t[4];
+    for (int i = 0; i < 4; i++) {
+        l[i] = (FoldList){.cleanup = 1, .part = i, .parts = 4, .seen = &seen};
+        if (!(t[i] = plat_thread_new(tidy_worker, &l[i], "shader cache tidy"))) tidy_worker(&l[i]);
+    }
+    uint64_t deleted = 0, kept = 0;
+    for (int i = 0; i < 4; i++) {
+        while (t[i] && !plat_thread_join_ns(t[i], 500000000u))
+            if (of) gfx_prepare_progress("tidy", (size_t)seen, of);
+        deleted += l[i].deleted, kept += l[i].kept;
+        free(l[i].e);
+    }
+    rt_log("gfx_shader: pack: %llu loose files the pack holds deleted, %llu others kept, in %.0f ms",
+           (unsigned long long)deleted, (unsigned long long)kept, (double)plat_now_ms() - t0);
 }
 
 void gfx_shader_housekeeping(void) {
@@ -1895,7 +1955,43 @@ void gfx_shader_housekeeping(void) {
 
 // The kinds a start reads, in one pass: a few large sequential reads instead of a seek per shader on a hard disk. The
 // data goes nowhere but the OS's file cache, where the positioned reads of the loads find it.
-static void pack_read_ahead(void) {
+#define READ_AHEAD_ALL (512ull << 20)                      // a larger pack: only the entries this start loads
+
+static int off_cmp(const void *x, const void *y) {
+    const PackEnt *a = *(const PackEnt *const *)x, *b = *(const PackEnt *const *)y;
+    return a->offset < b->offset ? -1 : a->offset > b->offset;
+}
+
+// The entries of the shaders `iids` in the order they lie in the file, so a hard disk's head passes over them once: a
+// prepared game's pack holds 1.6 GB, of which a start loads a tenth.
+static void pack_read_named(const uint8_t (*iids)[32], size_t n) {
+    static const uint32_t kinds[] = {PACK_SPV, PACK_RES};
+    const PackEnt **e = malloc((2 * n + 1) * sizeof *e);
+    uint8_t *buf = NULL;
+    size_t m = 0, cap = 0;
+    uint64_t bytes = 0;
+    double t0 = (double)plat_now_ms();
+    for (size_t i = 0; e && i < n; i++) {
+        uint8_t key[32];
+        key_of_input(iids[i], key);
+        for (int k = 0; k < 2; k++)
+            if ((e[m] = pack_find(kinds[k], key))) m++;
+    }
+    if (m) qsort(e, m, sizeof *e, off_cmp);
+    for (size_t i = 0; i < m; i++) {
+        if (e[i]->size > cap) {
+            free(buf);
+            if (!(buf = malloc(cap = e[i]->size))) break;
+        }
+        if (!pack_read_at(e[i]->offset, buf, e[i]->size)) break;
+        bytes += e[i]->size;
+    }
+    free(buf), free(e);
+    rt_log("gfx_shader: pack: %zu entries of this start's shaders, %.1f MB, read ahead in %.0f ms", m, bytes / 1e6,
+           (double)plat_now_ms() - t0);
+}
+
+static void pack_read_ahead(const uint8_t (*iids)[32], size_t named) {
     uint64_t lo = UINT64_MAX, hi = 0;
     for (uint32_t i = 0; i < pack_n; i++)
         if (pack_ix[i].kind <= PACK_USE) {
@@ -1903,6 +1999,10 @@ static void pack_read_ahead(void) {
             if (pack_ix[i].offset + pack_ix[i].size > hi) hi = pack_ix[i].offset + pack_ix[i].size;
         }
     if (hi <= lo) return;
+    if (hi - lo > READ_AHEAD_ALL) {
+        pack_read_named(iids, named);
+        return;
+    }
     const uint32_t chunk = 8u << 20;
     uint8_t *buf = malloc(chunk);
     if (!buf) return;
@@ -1995,7 +2095,7 @@ void gfx_shader_prewarm(const uint8_t (*iids)[32], size_t n, const GfxShader **o
     double t0 = (double)plat_now_ms();
     memset(out, 0, n * sizeof *out);
     if (!cache_dir[0]) return;
-    if (pack_n) pack_read_ahead();
+    if (pack_n) pack_read_ahead(iids, n);
     uint64_t xl0 = (uint64_t)n_xlated, fail0 = (uint64_t)n_failures;
     uint8_t (*sorted)[32] = n ? malloc(n * 32) : NULL;
     if (sorted) memcpy(sorted, iids, n * 32), qsort(sorted, n, 32, iid_cmp);
@@ -2296,6 +2396,12 @@ static void prg_collect(const uint8_t *rec, void *ctx) {
     l->idx[l->n++].rec = rec;
 }
 
+// The launcher's progress bar reads these lines (launcher/docs/shader-preparation.md).
+void gfx_prepare_progress(const char *phase, size_t done, size_t of) {
+    printf("prepare-progress %s %zu %zu\n", phase, done < of ? done : of, of);
+    fflush(stdout);
+}
+
 static void prep_worker(void *arg) {
     Prep *p = arg;
     for (;;) {
@@ -2316,7 +2422,7 @@ static void prep_worker(void *arg) {
         unpack_answers(r + 68, &a);
         const GfxShader *s = gfx_shader_get((int)st, control, code, len, c1, &a);
         if (!s) plat_inc64(&p->failed);
-        else if (p->iid) memcpy(p->iid[i], s->iid, 32);
+        else if (p->iid) memcpy(p->iid[i], s->iid, 32), mem_drop((GfxShader *)s);   // a seed of 20,000 would take 1 GB
         plat_inc64(&p->done);
     }
 }
@@ -2349,10 +2455,13 @@ static long long prepare_files(const char *ans_path, const char *prg_path, int t
     for (int i = 0; i < threads; i++)
         if ((t[k] = plat_thread_new(prep_worker, &p, "shader prepare"))) k++;
     if (!k) prep_worker(&p);
-    for (int m = 0; m < k; m++)
-        while (!plat_thread_join_ns(t[m], 5000000000u))
-            rt_log("gfx_shader: prepare: %lld of %zu pairs, %llu translated, %.0f ms", (long long)p.done, p.n_ans,
-                   (unsigned long long)((uint64_t)n_xlated - xl0), (double)plat_now_ms() - t0);
+    for (int m = 0, tick = 0; m < k; m++)
+        while (!plat_thread_join_ns(t[m], 500000000u)) {
+            if (iid_out) gfx_prepare_progress("translate", (size_t)p.done, p.n_ans);
+            if (++tick % 10 == 0)
+                rt_log("gfx_shader: prepare: %lld of %zu pairs, %llu translated, %.0f ms", (long long)p.done, p.n_ans,
+                       (unsigned long long)((uint64_t)n_xlated - xl0), (double)plat_now_ms() - t0);
+        }
     svc_set_limit(svc_runtime_limit());
     rt_log("gfx_shader: prepare: %zu %s of %zu programs: %llu translated, %lld failed, %lld without a program, the rest "
            "cached; %.0f ms", p.n_ans, what, p.progs.n, (unsigned long long)((uint64_t)n_xlated - xl0), (long long)p.failed,
@@ -2378,10 +2487,51 @@ void gfx_shader_prepare_recorded(int threads, int procs) {
 #define PRP_VERSION 1
 #define PRP_REC 36
 
-int gfx_shader_prepare_seed(const char *dir, int threads, int procs) {
+struct GfxSeed { FILE *prg, *ans; Set64 seen; size_t n; int ok; };
+
+GfxSeed *gfx_shader_seed_open(const char *dir) {
+    char p[PATH_CAP + 32];
+    GfxSeed *s = calloc(1, sizeof *s);
+    if (!s) return NULL;
+    RecHeader ph = {{'T', 'O', 'T', 'K', 'S', 'P', 'R', 'G'}, PRG_VERSION, 0};
+    RecHeader ah = {{'T', 'O', 'T', 'K', 'S', 'A', 'N', 'S'}, ANS_VERSION, ANS_REC};
+    snprintf(p, sizeof p, "%s/" GFX_OWN_LIST "-programs.bin", dir), s->prg = fopen(p, "wb");
+    snprintf(p, sizeof p, "%s/" GFX_OWN_LIST "-answers.bin", dir), s->ans = fopen(p, "wb");
+    s->ok = s->prg && s->ans && fwrite(&ph, sizeof ph, 1, s->prg) == 1 && fwrite(&ah, sizeof ah, 1, s->ans) == 1;
+    return s;
+}
+
+void gfx_shader_seed_add(GfxSeed *s, int stage, const uint8_t *control, const uint8_t *code, uint32_t len,
+                         const GfxShaderAnswers *a, int prio) {
+    uint32_t c1_off;
+    memcpy(&c1_off, control + 0x700, 4);
+    if (!s->ok || c1_off > len) return;
+    uint32_t head[3] = {(uint32_t)stage, len, len - c1_off};
+    uint8_t rec[ANS_REC] = {0};
+    if (!build_code_hash(stage, control, code, len, code + c1_off, head[2], rec + 4)) return;
+    if (!set_add(&s->seen, hash8(rec + 4))) return;
+    memcpy(rec, head, 4);
+    pack_answers(rec + 68, a);
+    rec[ANS_REC - 1] = (uint8_t)prio;
+    s->ok = fwrite(head, 12, 1, s->prg) == 1 && fwrite(rec + 4, 32, 1, s->prg) == 1 &&
+            fwrite(control, CONTROL_SIZE, 1, s->prg) == 1 && fwrite(code, 1, len, s->prg) == len &&
+            fwrite(code + c1_off, 1, head[2], s->prg) == head[2] && fwrite(rec, sizeof rec, 1, s->ans) == 1;
+    s->n++;
+}
+
+int gfx_shader_seed_close(GfxSeed *s, size_t *programs) {
+    int ok = s->ok;
+    if (s->prg) ok &= !fclose(s->prg);
+    if (s->ans) ok &= !fclose(s->ans);
+    *programs = s->n;
+    free(s->seen.v), free(s);
+    return ok;
+}
+
+int gfx_shader_prepare_seed(const char *dir, const char *list, int threads, int procs) {
     char ans[PATH_CAP + 32], prg[PATH_CAP + 32], out[PATH_CAP + 32];
-    snprintf(ans, sizeof ans, "%s/seed-answers.bin", dir);
-    snprintf(prg, sizeof prg, "%s/seed-programs.bin", dir);
+    snprintf(ans, sizeof ans, "%s/%s-answers.bin", dir, list);
+    snprintf(prg, sizeof prg, "%s/%s-programs.bin", dir, list);
     snprintf(out, sizeof out, "%s/shader-prepared.bin", dir);
     double t0 = (double)plat_now_ms();
     uint64_t fail0 = (uint64_t)n_failures;
@@ -2390,12 +2540,16 @@ int gfx_shader_prepare_seed(const char *dir, int threads, int procs) {
     if (n < 0) return 1;
     uint8_t *recs = calloc((size_t)n + 1, PRP_REC);
     static const uint8_t zero[32];
-    size_t u = 0, by[3] = {0}, stages[6] = {0};
+    size_t u = 0, only = 0, by[3] = {0}, stages[6] = {0};
     Set64 seen = {0};
     for (long long i = 0; recs && i < n; i++) {           // seed records come in priority order: the first id wins
         if (!memcmp(iid[i], zero, 32) || !set_add(&seen, hash8(iid[i]))) continue;
-        uint8_t *r = recs + u * PRP_REC;
         const uint8_t *a = ab + (size_t)i * ANS_REC;
+        if (a[ANS_REC - 1] == GFX_SEED_TRANSLATE_ONLY) {
+            only++;
+            continue;
+        }
+        uint8_t *r = recs + u * PRP_REC;
         r[0] = a[0] < 6 ? a[0] : 0, r[1] = a[ANS_REC - 1] > 2 ? 2 : a[ANS_REC - 1];
         memcpy(r + 4, iid[i], 32);
         by[r[1]]++, stages[r[0]]++, u++;
@@ -2410,8 +2564,8 @@ int gfx_shader_prepare_seed(const char *dir, int threads, int procs) {
     }
     char msg[640];
     snprintf(msg, sizeof msg, "gfx_shader: prepared %zu shader variants (vertex %zu, fragment %zu, compute %zu; title %zu, "
-             "warm-up %zu, other %zu) from %lld seed records, %llu translations failed, in %.0f ms; %s %s", u,
-             stages[GFX_STAGE_VS], stages[GFX_STAGE_FS], stages[GFX_STAGE_CS], by[0], by[1], by[2], n,
+             "warm-up %zu, other %zu) and translated %zu more from %lld seed records, %llu translations failed, in %.0f ms; %s %s", u,
+             stages[GFX_STAGE_VS], stages[GFX_STAGE_FS], stages[GFX_STAGE_CS], by[0], by[1], by[2], only, n,
              (unsigned long long)((uint64_t)n_failures - fail0), (double)plat_now_ms() - t0,
              ok ? "wrote" : "cannot write", out);
     rt_log("%s", msg);

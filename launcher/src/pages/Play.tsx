@@ -17,6 +17,7 @@ import { populationText } from "../community/population";
 
 // "Game update available" (the wizard's texts stay out of this page's chunk), and the advanced tools.
 const GameUpdateNotice = lazy(() => import("../install/UpdateNotice").then((m) => ({ default: m.GameUpdateNotice })));
+const ShadersLine = lazy(() => import("./play/Shaders"));
 const AdvancedPlay = lazy(() => import("./play/AdvancedPlay"));
 
 /** Decorative ink blot behind the main block (an original shape, drawn for this launcher). */
@@ -249,6 +250,7 @@ export default function Play() {
           {heroPop && <span className="hero-pop"><span className="pop-dot" />{populationText(heroPop, lang, t)}</span>}
         </div>
         {ready && installing === null && <Suspense fallback={null}><GameUpdateNotice /></Suspense>}
+        {ready && installing === null && <Suspense fallback={null}><ShadersLine live={live} /></Suspense>}
       </div>
 
       {pending && (

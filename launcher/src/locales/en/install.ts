@@ -278,7 +278,7 @@ export const install = {
   "wiz.done.where": "Game folder: {path}",
   "wiz.done.character": "Create your character",
   "wiz.done.play": "Play",
-  "wiz.done.note": "The first visit of each scene compiles shaders: small stutters are normal at first.",
+  "wiz.done.note": "The first visit of each scene compiles shaders: \"Prepare the game\" on the Play page does it beforehand and avoids most stutters.",
 
   "home.wiz.title": "Build or rebuild the game",
   "home.wiz.text": "The install wizard builds the game from your files. On an existing install it reuses everything already in place.",
@@ -315,7 +315,7 @@ export const install = {
   "upd.avail.short": "Game update available: about {t}.",
   "un.text.simple": "The built game, its tools and its installation files are deleted. Your original files are not touched.",
   "wiz.run.stopped": "Installation stopped",
-  "wiz.done.note2": "At first the game prepares its visual effects: small stutters are normal during the first games.",
+  "wiz.done.note2": "One last thing: \"Prepare the game\", on the Play page, avoids most of the small freezes of the first games.",
   "e.command_failed.simple": "A step of building the game failed.|Try again: the installation resumes at this step. If it happens again, copy the diagnostic to report it.",
   "e.selftest_failed.simple": "The game's final check failed.|Update your graphics driver, then try again. If it happens again, copy the diagnostic to report it.",
   "e.winget_failed.simple": "A tool could not be installed ({package}).|Check the Internet connection and accept Windows' administrator prompt, then try again.",

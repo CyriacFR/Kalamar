@@ -60,6 +60,7 @@ The older names `SPLAT3_GAME_ROOT` and `SPLAT3_LAUNCHER_DATA` are still read.
 | [docs/security-model.md](docs/security-model.md) | what the launcher protects players from, and the risks that remain online |
 | [docs/install-wizard.md](docs/install-wizard.md) | building the game from the player's files: steps, resume, updates, the bundled archives |
 | [docs/launching.md](docs/launching.md) | the environment given to the game, play modes, the first screen, the command line |
+| [docs/shader-preparation.md](docs/shader-preparation.md) | "Prepare the game": the shaders translated before the first match |
 | [docs/game-data.md](docs/game-data.md) | names and icons read from the player's own game data; `profile.json` |
 | [docs/community-client.md](docs/community-client.md) | community servers, the protocol client, private matches |
 | [docs/interface.md](docs/interface.md) | design system, navigation, the browser preview |

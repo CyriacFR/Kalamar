@@ -281,7 +281,7 @@ export const install: InstallDict = {
   "wiz.done.where": "Carpeta del juego: {path}",
   "wiz.done.character": "Crear su personaje",
   "wiz.done.play": "Jugar",
-  "wiz.done.note": "La primera visita a cada escena compila shaders: al principio son normales pequeños tirones.",
+  "wiz.done.note": "La primera visita a cada escena compila shaders: «Preparar el juego», en la página Jugar, lo hace antes y evita la mayoría de los tirones.",
 
   "home.wiz.title": "Construir o reconstruir el juego",
   "home.wiz.text": "El asistente de instalación construye el juego a partir de sus archivos. En una instalación existente, reutiliza todo lo que ya está instalado.",
@@ -318,7 +318,7 @@ export const install: InstallDict = {
   "upd.avail.short": "Actualización del juego disponible: unos {t}.",
   "un.text.simple": "Se eliminan el juego compilado, sus herramientas y sus archivos de instalación. Sus archivos originales no se tocan.",
   "wiz.run.stopped": "Instalación detenida",
-  "wiz.done.note2": "Al principio el juego prepara sus efectos visuales: unos pequeños tirones son normales en las primeras partidas.",
+  "wiz.done.note2": "Una última cosa: «Preparar el juego», en la página Jugar, evita la mayoría de los pequeños bloqueos de las primeras partidas.",
   "e.command_failed.simple": "Falló un paso de la compilación del juego.|Inténtelo de nuevo: la instalación continúa en este paso. Si se repite, copie el diagnóstico para informar del problema.",
   "e.selftest_failed.simple": "La verificación final del juego falló.|Actualice el controlador de su tarjeta gráfica e inténtelo de nuevo. Si se repite, copie el diagnóstico para informar del problema.",
   "e.winget_failed.simple": "No se pudo instalar una herramienta ({package}).|Compruebe la conexión a Internet y acepte la autorización de administrador de Windows, luego inténtelo de nuevo.",

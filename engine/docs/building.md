@@ -234,8 +234,9 @@ for characters those lack, as in some player names, and without them a host True
 
 The executable is `splat3.exe` (the target's `exe`). The shader translator is the one of step 4; built outside the
 checkout (`tools\build_xlate.py --out <dir>`), it is named by `KLM_XLATE`. Shaders are translated when a draw first
-needs them and kept in the shader cache (`KLM_SHADER_CACHE`); there is no Splatoon 3 list for
-`tools\prepare_shaders.py` yet, so the first run builds them in play.
+needs them and kept in the shader cache (`KLM_SHADER_CACHE`). `splat3.exe --prepare-shaders` does it ahead of the first
+match: with no list from `tools\prepare_shaders.py` it makes its own from the game's files (`runtime/shader_seed.c`).
+It can be stopped at any time and goes on from there; the launcher offers it on its Play page.
 
 Measured on an 8-core desktop CPU with 16 jobs: the compile takes about 14 minutes and 4.5 GiB at its peak, the link
 2 s; `splat3.exe` is 340 MiB and the build folder 800 MiB. `--boot` passes.

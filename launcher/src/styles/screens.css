@@ -132,6 +132,8 @@
 .upd-line.upd-full { border-color: rgba(255, 61, 133, 0.5); }
 .upd-line.upd-full .upd-ico { color: var(--magenta); }
 .upd-line .upd-ico { margin-top: 0.15rem; }
+.shd-bar { height: 0.5rem; border-radius: 99px; background: rgba(255, 255, 255, 0.1); overflow: hidden; }
+.shd-bar > span { display: block; height: 100%; background: var(--mint); border-radius: inherit; transition: width 0.4s linear; }
 .upd-text { display: flex; flex-direction: column; gap: 0.3rem; min-width: min(100%, 18rem); }
 .upd-text p { margin: 0; }
 .upd-truth { display: flex; flex-direction: column; gap: 0.25rem; }

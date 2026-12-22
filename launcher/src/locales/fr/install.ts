@@ -279,7 +279,7 @@ export const install: InstallDict = {
   "wiz.done.where": "Dossier du jeu : {path}",
   "wiz.done.character": "Créer votre personnage",
   "wiz.done.play": "Jouer",
-  "wiz.done.note": "La première visite de chaque scène compile des shaders : de petites saccades sont normales au début.",
+  "wiz.done.note": "La première visite de chaque scène compile des shaders : « Préparer le jeu », sur la page Jouer, le fait à l'avance et évite la plupart des saccades.",
 
   "home.wiz.title": "Construire ou reconstruire le jeu",
   "home.wiz.text": "L'assistant d'installation construit le jeu à partir de vos fichiers. Sur une installation existante, il réutilise tout ce qui est déjà en place.",
@@ -316,7 +316,7 @@ export const install: InstallDict = {
   "upd.avail.short": "Mise à jour du jeu disponible : environ {t}.",
   "un.text.simple": "Le jeu construit, ses outils et ses fichiers d'installation sont supprimés. Vos fichiers d'origine ne sont pas touchés.",
   "wiz.run.stopped": "Installation arrêtée",
-  "wiz.done.note2": "Au début, le jeu prépare ses effets visuels : de petites saccades sont normales pendant les premières parties.",
+  "wiz.done.note2": "Une dernière chose : « Préparer le jeu », sur la page Jouer, évite la plupart des petits blocages des premières parties.",
   "e.command_failed.simple": "Une étape de la construction du jeu a échoué.|Réessayez : l'installation reprend à cette étape. Si cela recommence, copiez le diagnostic pour le signaler.",
   "e.selftest_failed.simple": "La vérification finale du jeu a échoué.|Mettez à jour le pilote de votre carte graphique, puis réessayez. Si cela recommence, copiez le diagnostic pour le signaler.",
   "e.winget_failed.simple": "Un outil n'a pas pu être installé ({package}).|Vérifiez la connexion Internet et acceptez l'autorisation administrateur de Windows, puis réessayez.",

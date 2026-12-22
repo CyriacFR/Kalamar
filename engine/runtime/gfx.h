@@ -71,9 +71,23 @@ void gfx_shader_record_at(const char *keys_path);
 void gfx_shader_record_flush(int force);                   // appends pending records; without force at most every 2 s
 // Translates every recorded (program, answers) on `threads` threads with up to `procs` translators (TOTK_TEST_PREPARE_SHADERS).
 void gfx_shader_prepare_recorded(int threads, int procs);
-// totk.exe --prepare-shaders: translates <dir>/seed-answers.bin + seed-programs.bin (tools/prepare_shaders.py) and
+// totk.exe --prepare-shaders: translates <dir>/<list>-answers.bin + <list>-programs.bin (list "seed":
+// tools/prepare_shaders.py; GFX_OWN_LIST: shader_seed.c, made anew by every run, so a stopped one leaves nothing used) and
 // writes <dir>/shader-prepared.bin (stage, priority, input id per variant). 0 on success.
-int gfx_shader_prepare_seed(const char *dir, int threads, int procs);
+int gfx_shader_prepare_seed(const char *dir, const char *list, int threads, int procs);
+// The GFX_OWN_LIST pair written one program at a time (shader_seed.c); a program added twice is kept
+// once, at its first priority. close: 1 when both files are complete, *programs how many they hold.
+// prio 0..2: also built into the driver's cache, in that order; GFX_SEED_TRANSLATE_ONLY: not.
+#define GFX_SEED_TRANSLATE_ONLY 3
+#define GFX_OWN_LIST "game"
+typedef struct GfxSeed GfxSeed;
+GfxSeed *gfx_shader_seed_open(const char *dir);
+void gfx_shader_seed_add(GfxSeed *s, int stage, const uint8_t *control, const uint8_t *code, uint32_t len,
+                         const GfxShaderAnswers *a, int prio);
+int gfx_shader_seed_close(GfxSeed *s, size_t *programs);
+void gfx_shader_fold_now(void);                            // --prepare-shaders: the loose files into the pack, then deleted, before it ends
+void gfx_prepare_progress(const char *phase, size_t done, size_t of);   // one line on stdout: "translate", "build" or "tidy"
+int shader_seed_write(const char *dir);                    // shader_seed.c: both files from the user's game files; 1 when done
 typedef struct { uint8_t iid[32]; uint8_t stage, prio; } GfxWarmEnt;   // prio 0: met in play; 1..3: prepared
 size_t gfx_shader_warm_list(GfxWarmEnt **out);              // malloc'd; recorded first, then prepared; needs recording on
 // Disk-cache load the caller owns (*owned 1: release it), or the memory cache's entry (*owned 0). NULL if not cached.

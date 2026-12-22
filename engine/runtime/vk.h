@@ -598,7 +598,7 @@ void vk_completion_flush(VkDeferred *d);
 // gfx_vulkan_backend (vk_backend.c): presents go to a present thread and run after the submissions made before them.
 // runtime/rdoc.c, TOTK_RDOC: capture mode (shadow storage, no VK_EXT_external_memory_host); under RenderDoc, captures
 int rdoc_capture_mode(void);              // 1 with TOTK_RDOC set (not 0); fixed at the first call
-void rdoc_init(void);                     // before vkCreateInstance: the API of an already loaded RenderDoc
+void rdoc_init(void);                     // before the first Vulkan call loads the driver: the API of an already loaded RenderDoc
 int rdoc_active(void);                    // 1 when rdoc_init found RenderDoc
 void rdoc_after_present(uint64_t frame);
 void rdoc_device_ready(void);             // after vkCreateDevice: starts the boot capture (TOTK_RDOC lists boot)
@@ -729,6 +729,7 @@ PFN_vkUpdateDescriptorSetWithTemplate vk_pipeline_update_tpl_fn(void);
 int vk_pipeline_set_indep(int on);
 typedef struct { uint64_t graphics, compute, failures, hits, layouts, push_layouts, async_built, pending_skips; } VkPipeStats;
 void vk_pipeline_stats(VkPipeStats *s);
+void vk_pipeline_driver_cache_env(void);   // before the first Vulkan call loads the driver: the NVIDIA driver's cache next to pipeline-cache.bin
 void vk_pipeline_save(void);               // writes the VkPipelineCache to pipeline-cache.bin next to totk.exe
 void vk_pipeline_autosave(void);           // vk_pipeline_save at most every 20 s, when pipelines were built since
 void vk_pipeline_shutdown(void);           // waits for background builds, saves, destroys pipelines, layouts and the

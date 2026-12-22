@@ -193,7 +193,7 @@ updated straight to 12.0.1 the same way; an 11.2.0 install does not go through 1
   the second player's `userdata-p2`) is copied into the new game folder, never overwriting a file already there and
   never following a link (a junction or symbolic link inside is left alone and counted in the log). The shader and
   pipeline caches (`gamever::DERIVED_CACHES`) are not carried: they come from the code the game runs, so the new game
-  builds its own as it is played (the first sessions translate shaders again). The
+  builds its own: in play, or beforehand with "Prepare the game" ([shader-preparation.md](shader-preparation.md)). The
   settings file (`build\kalamar.ini`) comes along when the launcher's root switches (`on_root`, `install::carry_settings`),
   as for any new folder, and the Locker's profile is the launcher's own (`<data>\profile.json`). The save is not
   rewritten: the game version word in its header is only shown by `s3save.py`, never read or written by anything else.

@@ -17,7 +17,7 @@ A game root `<W>` (the install wizard's is `<install>\work\splatoon3-11.2.0`):
 | `<W>\build\splat3.exe` | the game, built on the player's machine from the player's own files (the target's `exe`, [building.md](building.md), "Building Splatoon 3") |
 | `<W>\romfs\romfs.bin` + `index.json` | the player's merged RomFS image and its index; read in place, never unpacked |
 | `<W>\exefs\` | the player's extracted ExeFS (input of the build) |
-| `<W>\userdata\` | the player's data: `profile\` (saves), `logs\`, `shader-cache\`, `pipeline-cache.bin` |
+| `<W>\userdata\` | the player's data: `profile\` (saves), `logs\`, `shader-cache\`, `pipeline-cache.bin`, `driver-cache\` (the NVIDIA driver's own cache) |
 | `<W>\..\xlate\totk_xlate.exe` | the shader translator (`tools/build_xlate.py`), named by `KLM_XLATE` |
 | `kalamar.ini` next to the executable | settings ([kalamar.ini.example](../kalamar.ini.example) lists every key; an older `totk.ini` is read when there is no `kalamar.ini`) |
 

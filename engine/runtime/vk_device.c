@@ -194,6 +194,7 @@ static int create_debug_messenger(int bindings) {
 
 static int create_instance(void) {
     mesa_cache_beside_exe();
+    vk_pipeline_driver_cache_env();
     const char *ext[12];
     uint32_t n_ext = (uint32_t)gfx_window_vk_extensions(ext, 7);
     const char *layers[] = {"VK_LAYER_KHRONOS_validation"};

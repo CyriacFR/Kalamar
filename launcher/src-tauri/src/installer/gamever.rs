@@ -122,8 +122,9 @@ pub fn is_link(m: &std::fs::Metadata) -> bool {
 
 /// What the game derives from the code and shaders it runs (translated shaders, recorded pipelines): not the player's,
 /// rebuilt by playing, and not carried to a game built from another `main`, whose use of them cannot be assumed.
-pub const DERIVED_CACHES: [&str; 7] =
-    ["shader-cache", "pipeline-cache.bin", "pipeline-keys.bin", "pipeline-use.bin", "shader-answers.bin", "shader-programs.bin", "shader-prepared.bin"];
+pub const DERIVED_CACHES: [&str; 11] =
+    ["shader-cache", "pipeline-cache.bin", "pipeline-keys.bin", "pipeline-use.bin", "shader-answers.bin", "shader-programs.bin", "shader-prepared.bin",
+     "shader-preparation.json", "driver-cache", "game-answers.bin", "game-programs.bin"];
 
 /// Copies what the player made in the old game folder (`userdata*`: saves, profile, logs, the second player's folder)
 /// into the new one, never overwriting a file the new one already has and never following a link; the derived caches

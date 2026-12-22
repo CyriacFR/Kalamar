@@ -26,6 +26,8 @@ pub struct AppState {
     pub gamedata: GameService,
     pub relay: relay::RelayManager,
     pub installer: crate::installer::Installer,
+    /// The game's shaders translated ahead of the first match.
+    pub shaders: crate::shaders::Preparation,
     /// A game update chosen for "when the launcher closes", until the window is closed.
     pub at_close: Mutex<Option<AtClose>>,
     /// That update runs now, the window gone: the launcher quits once it is done, unless the window was brought back.
@@ -49,6 +51,7 @@ impl AppState {
             gamedata: GameService::default(),
             relay: relay::RelayManager::default(),
             installer: crate::installer::Installer::default(),
+            shaders: crate::shaders::Preparation::default(),
             at_close: Mutex::new(None),
             closing: std::sync::atomic::AtomicBool::new(false),
         }
@@ -678,6 +681,8 @@ fn launch_with(state: &AppState, app: AppHandle, slot: Slot, mode: &str, ignore_
         // as the game reads them: the documented names
         env: launch::shown_env(&env),
     };
+    // The game gets the processor to itself: what was translated so far is kept.
+    state.shaders.stop();
     let status = manager.launch(&spec, notifier(app.clone(), state.data_dir.clone(), slot))?;
     if follows_game(&cfg.ui, slot, mode) {
         crate::shell::minimize(&app);
@@ -706,6 +711,47 @@ pub struct PlayRequest {
 pub fn launch_mode(app: AppHandle, state: St, request: PlayRequest) -> AppResult<GameStatus> {
     let args = launch::parse_extra_args(request.extra_args.as_deref().unwrap_or(""))?;
     launch_with(&state, app, Slot::First, &request.mode, request.ignore_profile, request.untouched_save, &args, None)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ShadersView {
+    /// The installed game can prepare its shaders and has not done it completely yet.
+    pub needed: bool,
+    pub need_bytes: u64,
+    pub progress: crate::shaders::Progress,
+}
+
+#[tauri::command(async)]
+pub fn shaders_view(state: St) -> ShadersView {
+    ShadersView {
+        needed: state.root().is_ok_and(|r| crate::shaders::needed(&r, state.translator().as_deref())),
+        need_bytes: crate::shaders::NEED_BYTES,
+        progress: state.shaders.progress(),
+    }
+}
+
+/// Starts the preparation, on the player's click. Never beside a game or an installation.
+#[tauri::command(async)]
+pub fn shaders_prepare(app: AppHandle, state: St) -> AppResult<crate::shaders::Progress> {
+    let root = state.root()?;
+    if [state.game.status(), state.game2.status()].iter().any(|s| s.state == RunState::Running || s.restarted) {
+        return Err(AppError::AlreadyRunning);
+    }
+    if state.installer.active() {
+        return Err(AppError::ModeConflict("an installation is running".into()));
+    }
+    let translator = state.translator();
+    let missing = launch::missing_for_launch(&root, translator.as_deref());
+    if !missing.is_empty() || !crate::shaders::supported(&root) {
+        return Err(AppError::NotInstalled(missing));
+    }
+    let (spec, xlate) = crate::shaders::spec(&root, translator.as_deref());
+    state.shaders.start(spec, &xlate, std::sync::Arc::new(move |p| { let _ = app.emit("shaders-progress", p); }))
+}
+
+#[tauri::command(async)]
+pub fn shaders_stop(state: St) {
+    state.shaders.stop();
 }
 
 /// Advanced: the second local player. Another instance with its own user data folder, nickname and profile name.
@@ -2187,6 +2233,7 @@ pub fn installer_start(app: AppHandle, state: St, request: InstallRequest) -> Ap
 /// new executable is put in place.
 pub fn start_install(app: &AppHandle, state: &AppState, request: InstallRequest) -> AppResult<Snapshot> {
     let r = validate_request(&request)?;
+    state.shaders.stop();
     let bundle = bundle_dir(app).map_err(runtime_missing)?;
     state.update_config(|c| {
         c.install = config::InstallPrefs {
@@ -2311,6 +2358,7 @@ pub fn installer_rollback(state: St, dir: String) -> AppResult<installer::Rollba
     if state.game.status().state == RunState::Running || state.game2.status().state == RunState::Running {
         return Err(AppError::AlreadyRunning);
     }
+    state.shaders.stop();
     installer::rollback(Path::new(dir.trim())).map_err(AppError::NotAvailable)
 }
 
@@ -2322,6 +2370,7 @@ pub fn installer_uninstall(state: St, dir: String, remove_saves: bool) -> AppRes
     if state.game.status().state == RunState::Running || state.game2.status().state == RunState::Running {
         return Err(AppError::AlreadyRunning);
     }
+    state.shaders.stop();
     let root = PathBuf::from(dir.trim());
     let lay = installer::Layout::new(&root);
     let report = installer::uninstall(&root, remove_saves).map_err(AppError::NotAvailable)?;

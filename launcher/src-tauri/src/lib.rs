@@ -31,6 +31,7 @@ mod relay;
 mod servercard;
 mod servers;
 pub mod settings;
+mod shaders;
 mod startmode;
 mod trace;
 mod tray;
@@ -166,6 +167,9 @@ pub fn run() {
             commands::game_status,
             commands::game2_status,
             commands::game2_stop,
+            commands::shaders_view,
+            commands::shaders_prepare,
+            commands::shaders_stop,
             commands::last_run,
             commands::game_stop,
             commands::open_logs_folder,
