@@ -10,11 +10,11 @@ from those files.
 
 ## The AppImage
 
-The AppImage contains the launcher. The installer builds the game locally from your own files.
+From a folder containing only the downloaded AppImage, run the commands below. The AppImage contains the launcher. The installer builds the game locally from your own files.
 
 ```sh
-chmod +x Kalamar_0.4.0_amd64.AppImage
-./Kalamar_0.4.0_amd64.AppImage
+chmod +x Kalamar_*_amd64.AppImage
+./Kalamar_*_amd64.AppImage
 ```
 
 The launcher keeps its data in `$XDG_DATA_HOME/dev.kalamar.launcher` (`~/.local/share/dev.kalamar.launcher`), or in
