@@ -72,6 +72,7 @@ jobs:
       - run: python tests/vk12_dispatch_test.py
       - run: python tests/frametime_check.py
       - run: python tests/input_gate_test.py
+      - run: python tests/input_pad_test.py
       - run: python tests/replay_bound_test.py
       - run: python tests/linux_low_memory_test.py
       - run: python tests/build_tool_paths_test.py

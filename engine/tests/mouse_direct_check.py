@@ -598,6 +598,11 @@ int menu_is_open(void) { abort(); }
 void menu_toggle(void) { abort(); }
 void menu_perf_cycle(void) { abort(); }
 const char *input_action_name(int action) { (void)action;abort(); }
+void pad_start(void) { abort(); }
+void pad_get(PadState *s) { (void)s; abort(); }
+void pad_rumble(uint16_t l,uint16_t h,uint32_t ms,int t) { (void)l;(void)h;(void)ms;(void)t;abort(); }
+void pad_motion_on(void) { abort(); }
+int pad_gyro_live(void) { abort(); }
 void input_map_configure(void) { abort(); }
 int input_direct_mouse_active(void) { return 1; }
 int input_direct_mouse_enabled(void) { return 1; }
