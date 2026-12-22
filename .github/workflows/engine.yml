@@ -58,7 +58,7 @@ jobs:
           msystem: UCRT64
           release: false
           update: false
-          install: mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-lld
+          install: mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-lld mingw-w64-ucrt-x86_64-vulkan-headers
       - name: Clang on PATH
         run: Add-Content -Path $env:GITHUB_PATH -Value 'C:\msys64\ucrt64\bin'
       - run: python tests/exefs_patches_test.py
@@ -68,6 +68,12 @@ jobs:
       - run: python tests/game_language_check.py
       - run: python tests/vk_enumeration_test.py
       - run: python tests/vk_debug_messenger_test.py
+      - run: python tests/vk_block_views_test.py
+      - run: python tests/vk12_dispatch_test.py
+      - run: python tests/frametime_check.py
+      - run: python tests/input_gate_test.py
+      - run: python tests/replay_bound_test.py
+      - run: python tests/linux_low_memory_test.py
       - run: python tests/build_tool_paths_test.py
       - run: python tests/splat3_targets_check.py
       - name: Exclusive monitor on several threads (the ABA case is a known gap, reported only)
