@@ -4,7 +4,10 @@ Install the launcher, let it build the game from your own files, play offline. N
 
 ## What you need
 
-- Windows 10 or 11, x64 (not ARM), with a CPU that has AVX2 and FMA (x86-64-v3): the install wizard checks it.
+- Windows 10 or 11, x64 (not ARM), with an x86-64-v2 CPU or newer (including SSE4.2 and POPCNT).
+  The wizard automatically selects x86-64-v3 when the CPU and Windows support it. Older compatible CPUs
+  use x86-64-v2 without AVX2 or FMA and may run more slowly. If you move an installation to an older PC,
+  rerun the wizard before playing so it can rebuild the executable for that processor.
 - A graphics card with Vulkan 1.3 and `VK_EXT_external_memory_host`. Tested mainly on NVIDIA cards; **AMD cards are
   not verified** with this game (a crash at load and graphical defects were reported on one).
 - About 15 GB free on the install drive for a first install, about 13 GB used afterwards (the wizard checks the

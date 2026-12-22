@@ -220,14 +220,58 @@ pub fn count_processes(exe_name: &str) -> usize {
     }
 }
 
-/// The CPU features the game build targets (`build_game.py --cpu v3`: x86-64-v3, AVX2 + FMA + BMI2).
-pub fn cpu_has_v3() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") && std::arch::is_x86_feature_detected!("bmi2")
+// Match engine/installer/hostcheck.c. The v2 build needs neither AVX nor OS support for YMM.
+#[cfg(any(target_arch = "x86_64", test))]
+fn select_cpu(leaf1: u32, leaf7: u32, extended: u32, avx_usable: bool) -> Option<&'static str> {
+    // SSE3, SSSE3, CMPXCHG16B, SSE4.1, SSE4.2, POPCNT, plus extended LAHF/SAHF.
+    const V2: u32 = 1 | (1 << 9) | (1 << 13) | (1 << 19) | (1 << 20) | (1 << 23);
+    const V3: u32 = (1 << 12) | (1 << 22) | (1 << 29); // FMA, MOVBE, F16C
+    const V3_7: u32 = (1 << 3) | (1 << 5) | (1 << 8); // BMI1, AVX2, BMI2
+    if leaf1 & V2 != V2 || extended & 1 == 0 {
+        None
+    } else if avx_usable && leaf1 & V3 == V3 && leaf7 & V3_7 == V3_7 && extended & (1 << 5) != 0 {
+        Some("v3")
+    } else {
+        Some("v2")
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    false
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn cpu_level() -> Option<&'static str> {
+    use std::arch::x86_64::__cpuid;
+    let max = __cpuid(0).eax;
+    if max < 1 || __cpuid(0x8000_0000).eax < 0x8000_0001 {
+        return None;
+    }
+    let leaf7 = if max >= 7 { __cpuid(7).ebx } else { 0 };
+    // Rust checks OSXSAVE and enabled XMM/YMM state before reporting AVX.
+    select_cpu(__cpuid(1).ecx, leaf7, __cpuid(0x8000_0001).ecx, std::arch::is_x86_feature_detected!("avx"))
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+pub fn cpu_level() -> Option<&'static str> {
+    None
+}
+
+#[test]
+fn cpu_targets_follow_the_complete_feature_set() {
+    let all = u32::MAX;
+    assert_eq!(select_cpu(all, all, all, true), Some("v3"));
+    assert_eq!(select_cpu(all, all, all, false), Some("v2"));
+    // Sandy Bridge has AVX but lacks the v3 additions.
+    assert_eq!(select_cpu(0x1fba_e3bf, 0, 1, true), Some("v2"));
+    assert_eq!(select_cpu(0x0098_2201, 0, 1, false), Some("v2"));
+    for bit in [0, 9, 13, 19, 20, 23] {
+        assert_eq!(select_cpu(all ^ (1 << bit), all, all, true), None);
+    }
+    assert_eq!(select_cpu(all, all, all ^ 1, true), None);
+    for bit in [12, 22, 29] {
+        assert_eq!(select_cpu(all ^ (1 << bit), all, all, true), Some("v2"));
+    }
+    for bit in [3, 5, 8] {
+        assert_eq!(select_cpu(all, all ^ (1 << bit), all, true), Some("v2"));
+    }
+    assert_eq!(select_cpu(all, all, all ^ 32, true), Some("v2"));
 }
 
 /// Logical processors.

@@ -40,9 +40,8 @@ impl Run {
         if arch("PROCESSOR_ARCHITECTURE") || arch("PROCESSOR_ARCHITEW6432") {
             return Err(Fail::new("arm64"));
         }
-        if !sys::cpu_has_v3() {
-            return Err(Fail::new("cpu_v3"));
-        }
+        let cpu = self.cpu.ok_or_else(|| Fail::new("cpu_v2"))?;
+        self.log(&format!("    game compilation target: x86-64-{cpu}"));
         let mut warnings = Vec::new();
         if !needs_player_files(&self.lay) {
             // An existing install (the wizard's or the pre-release installer's) already holds the extracted ExeFS and the merged RomFS:
@@ -434,8 +433,11 @@ impl Run {
         if self.portable() && !portable::toolchain_ready(&self.lay.root) {
             return Err(Fail::new("toolchain_missing"));
         }
+        let cpu = self.cpu.ok_or_else(|| Fail::new("cpu_v2"))?;
         let mut args: Vec<String> = vec![
             r"tools\build_game.py".into(),
+            "--cpu".into(),
+            cpu.into(),
             "--version".into(),
             TARGET.into(),
             "--gen".into(),
@@ -567,6 +569,7 @@ impl Run {
             return Err(self.fail_log("exe_missing", "compile"));
         }
         self.log(&format!("    {compiled} objects compiled, {}", if linked { "executable linked" } else { "nothing to link" }));
+        self.state.compile_cpu = cpu.into();
         self.state.compile_inputs = self.compile_hash();
         if !self.keep_build {
             let (lift, obj) = (self.lay.lift(), self.lay.build().join("obj"));
@@ -951,7 +954,7 @@ impl Run {
         }
         let old = self.state.steps.get(StepId::Compile.name()).filter(|r| r.status == "done").map(|r| r.commit.clone()).unwrap_or_else(|| "kit".into());
         let (size, mtime) = identity(&kept).unwrap_or_default();
-        let mark = serde_json::json!({ "commit": old, "xlate_inputs": self.state.xlate_inputs, "at": crate::util::now_secs(), "size": size, "mtime_ns": mtime.to_string() });
+        let mark = serde_json::json!({ "commit": old, "compile_cpu": self.state.compile_cpu, "xlate_inputs": self.state.xlate_inputs, "at": crate::util::now_secs(), "size": size, "mtime_ns": mtime.to_string() });
         std::fs::write(new.join(PREVIOUS_MARK), mark.to_string()).map_err(|e| Fail::io("build-previous", e))?;
         Ok(())
     }
@@ -1059,6 +1062,7 @@ pub fn rollback(root: &Path) -> Result<RollbackReport, String> {
     let mut state = StateFile::load(&lay.state()).unwrap_or_default();
     let mark: serde_json::Value = std::fs::read_to_string(prev.join(PREVIOUS_MARK)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let prev_commit = mark.get("commit").and_then(|v| v.as_str()).unwrap_or("kit").to_string();
+    let prev_cpu = mark.get("compile_cpu").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
     let prev_xlate = mark.get("xlate_inputs").and_then(|v| v.as_str()).unwrap_or("").to_string();
     if lay.game_exe().is_file() {
         swap_files(&lay.game_exe(), &prev.join("splat3.exe")).map_err(|e| e.to_string())?;
@@ -1085,12 +1089,13 @@ pub fn rollback(root: &Path) -> Result<RollbackReport, String> {
         xlate_now = prev_xlate.clone();
     }
     let cur_commit = state.steps.get(StepId::Compile.name()).map(|r| r.commit.clone()).unwrap_or_else(|| "kit".into());
-    let mark = serde_json::json!({ "commit": cur_commit, "xlate_inputs": state.xlate_inputs, "at": crate::util::now_secs() });
+    let mark = serde_json::json!({ "commit": cur_commit, "compile_cpu": state.compile_cpu, "xlate_inputs": state.xlate_inputs, "at": crate::util::now_secs() });
     let _ = std::fs::write(prev.join(PREVIOUS_MARK), mark.to_string());
     if let Some(r) = state.steps.get_mut(StepId::Compile.name()) {
         r.commit = prev_commit.clone();
     }
     state.xlate_inputs = xlate_now;
+    state.compile_cpu = prev_cpu;
     state.previous_commit = cur_commit.clone();
     // The executable in place is no longer what the objects were built from: a later update runs the compile again,
     // which relinks the newer objects (the generated C and the objects themselves stay valid).
@@ -1796,14 +1801,17 @@ mod tests {
         std::fs::write(prev.join(PREVIOUS_MARK), r#"{"commit":"kit"}"#).unwrap();
         let mut st = StateFile::default();
         st.steps.insert("compile".into(), StepRecord { status: "done".into(), commit: "a105da5".into(), ..Default::default() });
+        st.compile_cpu = "v2".into();
         st.save(&lay.state()).unwrap();
         let r = rollback(&root).unwrap();
+        assert!(StateFile::load(&lay.state()).unwrap().compile_cpu.is_empty());
         assert_eq!((r.now.as_str(), r.previous.as_str()), ("kit", "a105da5"));
         assert_eq!(std::fs::read(lay.game_exe()).unwrap(), b"old");
         assert_eq!(std::fs::read(lay.build().join("SDL3.dll")).unwrap(), b"dll-old");
         // the next update rebuilds: the compile record is the old one
         assert!(!StateFile::load(&lay.state()).unwrap().done_with(StepId::Compile, "a105da5"));
         let r2 = rollback(&root).unwrap();
+        assert_eq!(StateFile::load(&lay.state()).unwrap().compile_cpu, "v2");
         assert_eq!(r2.now, "a105da5");
         assert_eq!(std::fs::read(lay.game_exe()).unwrap(), b"new");
         sys::remove_all(&root).unwrap();
@@ -1875,7 +1883,7 @@ mod tests {
         touch(&lay.lift().join("main").join("manifest.json"));
         let req = InstallRequest { install_dir: root.display().to_string(), jobs: 4, ..Default::default() };
         let run = dry_run(&req, Some(&b0));
-        let mut st = StateFile { target: TARGET.into(), finished: true, lift_inputs: run.lift_hash.clone(), compile_inputs: run.compile_hash(), keys_inputs: run.keys_hash.clone(), xlate_inputs: run.xlate_hash.clone(), ..Default::default() };
+        let mut st = StateFile { target: TARGET.into(), finished: true, lift_inputs: run.lift_hash.clone(), compile_inputs: run.compile_hash(), compile_cpu: run.cpu.unwrap().into(), keys_inputs: run.keys_hash.clone(), xlate_inputs: run.xlate_hash.clone(), ..Default::default() };
         st.steps.insert("compile".into(), StepRecord { status: "done".into(), commit: "c0".into(), ..Default::default() });
         st.save(&lay.state()).unwrap();
         (root, lay, req)
@@ -1888,6 +1896,25 @@ mod tests {
         let commit = run.commit();
         let steps = [StepId::Lift, StepId::Compile, StepId::Xlate, StepId::Keys].into_iter().filter(|&id| !run.is_done(id, &commit)).collect();
         (steps, run.preview)
+    }
+
+    #[test]
+    fn changing_cpu_recompiles_without_lifting_again() {
+        let (root, _, req) = built_install("cpu");
+        let mut run = dry_run(&req, Some(&root.join("b0")));
+        run.state.compile_cpu.clear(); // older installers only built v3
+        run.cpu = Some("v3");
+        assert!(run.compile_valid("c0"));
+        run.cpu = Some("v2");
+        assert!(!run.compile_valid("c0"));
+        assert!(run.lift_valid());
+        run.state.compile_cpu = "v2".into();
+        assert!(run.compile_valid("c0"));
+        run.cpu = Some("v3");
+        assert!(!run.compile_valid("c0"));
+        run.state.compile_inputs.clear();
+        assert!(!run.compile_valid("c0"));
+        sys::remove_all(&root).unwrap();
     }
 
     #[test]
