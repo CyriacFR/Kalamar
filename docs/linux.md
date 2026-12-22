@@ -63,6 +63,15 @@ Windows gameplay result does not establish that target's Linux compatibility.
 
 ## Build and run manually
 
+The default build targets Vulkan 1.3. For the experimental Vulkan 1.2 path, add `--vulkan12` to
+the `tools/build_game.py` command below and use a separate build directory for both tools.
+Keep the current development headers. The driver needs the usual renderer features and
+`VK_KHR_dynamic_rendering`, `VK_KHR_synchronization2`, `VK_KHR_maintenance4`,
+`VK_KHR_format_feature_flags2`, `VK_EXT_extended_dynamic_state`, `VK_EXT_extended_dynamic_state2`
+and `VK_EXT_subgroup_size_control`. Run `--probe-vkdevice` and `--probe-vkexec` before playing.
+To check the linked binary on Linux with binutils and the Vulkan registry installed, run
+`python3 tests/vk12_dispatch_test.py --binary /path/to/splat3` from `engine/`.
+
 From a checkout of this repository, enter `engine/`. These commands use POSIX paths and build Linux binaries; they
 do not run the Windows executable through Wine.
 

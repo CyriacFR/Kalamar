@@ -888,7 +888,13 @@ def main():
                          '.profdata (tools/pgo.py merge)')
     ap.add_argument('--expected', type=Path,
                     help='expected hashes (default tools/data/expected-<display version>.json)')
+    ap.add_argument('--vulkan12', action='store_true',
+                    help='Experimental Linux runtime for Vulkan 1.2 with the required KHR and EXT extensions')
     args = ap.parse_args()
+    if args.vulkan12:
+        if WIN or args.runtime_lib:
+            ap.error('--vulkan12 requires building the Linux runtime from source')
+        RT_FLAGS.append('-DKLM_VK12')
     set_cpu(args.cpu)
 
     gen = (args.gen or ROOT / 'generated' / args.version).resolve()

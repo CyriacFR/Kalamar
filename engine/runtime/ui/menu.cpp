@@ -21,6 +21,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"   // SetFocusID, NavCursorVisible
 #include "backends/imgui_impl_vulkan.h"
+#include "vk_api.h"
 // A private copy of stb_truetype, the parser Dear ImGui builds its font atlas with, to check a system font before the
 // atlas gets it (font_usable). Its asserts only mark the font bad here.
 static int g_font_bad;
@@ -295,7 +296,7 @@ static int vk_up(const MenuTarget *t) {
         vk_down();
     }
     ImGui_ImplVulkan_InitInfo ii = {};
-    ii.ApiVersion = VK_API_VERSION_1_3;
+    ii.ApiVersion = KLM_VK_API;
     ii.Instance = t->instance;
     ii.PhysicalDevice = t->phys;
     ii.Device = t->device;
