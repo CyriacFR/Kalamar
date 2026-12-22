@@ -41,6 +41,7 @@
 
 #include "cfg.h"
 #include "gfx.h"
+#include "opaque_tail.h"
 #include "host.h"
 #include "json_esc.h"
 #include "platform/platform.h"
@@ -85,6 +86,7 @@ struct GfxShader {
     GfxShaderRes *res[GFX_RES_KINDS];
     int nres[GFX_RES_KINDS];
     uint32_t in_mask, out_mask;                            // user Locations of Input / Output variables
+    uint32_t opaque_outputs;
     GfxShaderIo in[32], out[32];
     uint32_t local[3];
     uint32_t mvprev_banks;                                 // .res.json "mvprev_banks" (patch 0015), 0 none
@@ -824,6 +826,7 @@ static void reflect_spirv(GfxShader *s) {
         i += len;
     }
 out:
+    if (loc && s->stage == GFX_STAGE_FS && s->out_mask) s->opaque_outputs = opaque_tail(w, n, loc, bound);
     free(loc), free(packed), free(ttype), free(tcomps), free(pointee);
 }
 
@@ -2048,6 +2051,8 @@ uint32_t gfx_shader_inputs(const GfxShader *s, GfxShaderIo io[32]) {
 }
 
 uint32_t gfx_shader_mvprev_banks(const GfxShader *s) { return s->mvprev_banks; }
+
+uint32_t gfx_shader_opaque_outputs(const GfxShader *s) { return s->opaque_outputs; }
 
 uint32_t gfx_shader_outputs(const GfxShader *s, GfxShaderIo io[32]) {
     if (io) memcpy(io, s->out, sizeof s->out);
