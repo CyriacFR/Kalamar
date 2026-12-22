@@ -237,7 +237,7 @@ export const install: InstallDict = {
   "err.retry": "Reintentar (continúa desde este paso)",
   "err.files": "Cambiar mis archivos",
   "e.arm64": "Este PC tiene un procesador ARM: se necesita un PC con Windows x64.|El juego nativo solo funciona en un procesador x86-64.",
-  "e.cpu_v3": "El procesador no admite AVX2/FMA/BMI2 (x86-64-v3).|El juego está compilado para procesadores recientes (Intel 2013+ o AMD 2015+).",
+  "e.cpu_v2": "Este procesador no admite x86-64-v2.|Los requisitos mínimos incluyen SSE4.2 y POPCNT. AVX2 es opcional.",
   "e.file_missing": "No se encuentra uno de sus archivos ({which}).|Compruebe que no se haya movido o vuelva a elegirlo.",
   "e.base_bad": "El archivo del juego base no se reconoce.|Elija el .nsp del juego base.",
   "e.update_bad": "La actualización proporcionada no es la 12.0.1.|Obtenga de su consola el .nsp de la actualización 12.0.1.",

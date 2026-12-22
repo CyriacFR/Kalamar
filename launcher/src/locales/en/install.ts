@@ -234,7 +234,7 @@ export const install = {
   "err.retry": "Try again (resumes at this step)",
   "err.files": "Change my files",
   "e.arm64": "This PC has an ARM processor: an x64 Windows PC is needed.|The native game only runs on an x86-64 processor.",
-  "e.cpu_v3": "The processor lacks AVX2/FMA/BMI2 (x86-64-v3).|The game is built for recent processors (Intel 2013+ or AMD 2015+).",
+  "e.cpu_v2": "This processor does not support x86-64-v2.|The minimum CPU requirements include SSE4.2 and POPCNT. AVX2 is optional.",
   "e.file_missing": "One of your files cannot be found ({which}).|Check it was not moved, or pick it again.",
   "e.base_bad": "The base game file is not recognised.|Pick the base game's .nsp.",
   "e.update_bad": "The update you gave is not 12.0.1.|Get the 12.0.1 update's .nsp from your console.",

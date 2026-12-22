@@ -55,7 +55,7 @@ Experimental, and tested on few machines. What that means today:
 | Intel graphics, Windows on ARM, Linux | not tested (Windows on ARM is refused by the wizard; Linux is not offered) |
 | OAuth logins (Discord, Google...) on a community server | tested against local stand-ins only, never against the real providers |
 
-Requirements: Windows 10 or 11 x64, a CPU with AVX2 and FMA, a graphics card with Vulkan 1.3 and
+Requirements: Windows 10 or 11 x64, an x86-64-v2 CPU or newer (AVX2 optional), a graphics card with Vulkan 1.3 and
 `VK_EXT_external_memory_host`, about 15 GB free during the first install (about 13 GB afterwards). Details:
 [docs/getting-started.md](docs/getting-started.md).
 

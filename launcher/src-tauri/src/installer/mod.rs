@@ -358,6 +358,8 @@ pub struct StateFile {
     /// Digest of everything the game executable in place was compiled from (`incremental::compile_key`); empty while
     /// a compile runs, after a failed one and after a rollback.
     pub compile_inputs: String,
+    /// Empty for older installations, which always compiled for v3.
+    pub compile_cpu: String,
     /// Digest of the script the save keys were read with (`bundle::KEYS_INPUTS`).
     pub keys_inputs: String,
     /// Runtime source of the game executable kept in `build-previous` for `Revert to the previous version`.
@@ -398,6 +400,7 @@ impl StateFile {
         }
         self.lift_inputs.clear();
         self.compile_inputs.clear();
+        self.compile_cpu.clear();
         self.keys_inputs.clear();
         self.previous_commit.clear();
         self.finished = false;
@@ -688,6 +691,7 @@ impl Installer {
 
 /// One run of the pipeline.
 struct Run {
+    cpu: Option<&'static str>,
     inst: Installer,
     req: InstallRequest,
     lay: Layout,
@@ -796,6 +800,7 @@ impl Run {
         let mut state = StateFile::load(&lay.state()).unwrap_or_default();
         state.retarget(TARGET);
         Run {
+            cpu: sys::cpu_level(),
             inst,
             state,
             lay,
@@ -1423,10 +1428,15 @@ impl Run {
         }
     }
 
+    fn cpu_changed(&self) -> bool {
+        let built = self.state.compile_cpu.as_str();
+        self.cpu != Some(if built.is_empty() { "v3" } else { built })
+    }
+
     /// The executable in place was compiled from the bundled source. Installs made before the digest was recorded
     /// fall back on the source commit.
     fn compile_valid(&self, commit: &str) -> bool {
-        if !self.lay.game_exe().is_file() || self.req.force_rebuild {
+        if self.cpu_changed() || !self.lay.game_exe().is_file() || self.req.force_rebuild {
             return false;
         }
         if self.state.compile_inputs.is_empty() {
@@ -1462,8 +1472,8 @@ impl Run {
             compile_valid: self.compile_valid(&commit),
             objects: self.lay.objects_kept(),
             force: self.req.force_rebuild,
-            gen_flags_changed: flags_changed("GEN_FLAGS"),
-            rt_flags_changed: flags_changed("RT_FLAGS"),
+            gen_flags_changed: self.cpu_changed() || flags_changed("GEN_FLAGS"),
+            rt_flags_changed: self.cpu_changed() || flags_changed("RT_FLAGS"),
             toolchain_changed: self.lay.objects_kept() && self.lay.built_with().is_some_and(|t| t != self.toolchain),
             jobs: self.jobs,
         };
