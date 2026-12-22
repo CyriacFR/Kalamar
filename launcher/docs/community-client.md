@@ -60,8 +60,9 @@ the server's data as given, so a server can invent its own tournaments, leagues,
 - **Accounts.** The server's login providers: `direct` ones as forms of their declared fields (guest, dev on test
   servers), `oauth_loopback` ones (Discord) through the system browser with PKCE and a loopback redirect. Display names
   are at most 10 characters (the game shows no more). The session (access and refresh tokens) is stored in
-  `online\<id>\session.dat`, encrypted for the Windows user with DPAPI, never shown to the page or logged; refresh
-  rotation is followed, a revoked session is forgotten, logging out (this device or all) deletes it.
+  `online\<id>\session.dat`, encrypted for the Windows user with DPAPI (on Linux not encrypted, only readable by your own
+  user: mode 0600), never shown to the page or logged; refresh rotation is followed, a revoked session is forgotten,
+  logging out (this device or all) deletes it.
 - **Your data.** The Account tab offers the two rights every server of the protocol gives (`proto/account.rs`).
   "Save a copy of my data" asks for `GET /v1/me/export` (read back up to 32 MiB) and writes the answer as a JSON file
   where the player says in the system's "save as" dialog, under the proposed name
@@ -109,7 +110,8 @@ the server's data as given, so a server can invent its own tournaments, leagues,
   game the player started from the launcher for any other mode (Full game, Training, Free roam, LAN) cannot play it.
   Just before the launch (after the loadout choice), when such a game of the first player is running (or restarted
   into its second process), the runner goes to phase `closing` ("Closing the game you had open..."), asks the game to
-  close like its window's close button (`WM_CLOSE`, `winutil::request_close`), waits 6 seconds for it to end by itself,
+  close like its window's close button (`WM_CLOSE`, `winutil::request_close`; on Linux `SIGTERM` to that process only,
+  which SDL hands to the game as the same request, `launch::request_close`), waits 6 seconds for it to end by itself,
   then terminates it (only the process the launcher started and the one it restarted into; `launch::close_open_game`)
   and waits 3 more seconds. The match then starts within its launch deadline. The launcher's own match in progress
   is never closed (it keeps its wait and the refusal of a second game). When the game cannot be closed, the match

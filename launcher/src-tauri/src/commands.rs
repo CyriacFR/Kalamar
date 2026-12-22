@@ -221,7 +221,7 @@ pub fn boot(state: St) -> Boot {
 /// "Back to the game": brings the running game's window to the front. `false` when it has none (yet).
 #[tauri::command(async)]
 pub fn game_focus(state: St) -> bool {
-    crate::winutil::focus_game(state.game.status().pid, "splat3.exe")
+    crate::winutil::focus_game(state.game.status().pid, &installer::exe_name(installer::GAME_STEM))
 }
 
 fn existing_dir(p: &str, what: &str) -> AppResult<PathBuf> {
@@ -752,7 +752,8 @@ pub fn open_logs_folder(state: St) -> AppResult<String> {
     }
     #[cfg(not(windows))]
     {
-        Err(AppError::NotAvailable(format!("opening {} is only implemented on Windows", dir.display())))
+        crate::winutil::xdg_open(&dir).map_err(|e| AppError::io(&dir, &e))?;
+        Ok(dir.display().to_string())
     }
 }
 
@@ -1952,7 +1953,7 @@ pub struct FreshEstimate {
 }
 
 fn default_install_dir() -> String {
-    let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let home = crate::config::user_profile().unwrap_or_else(std::env::temp_dir);
     home.join("Kalamar").display().to_string()
 }
 
@@ -2097,7 +2098,8 @@ pub fn installer_update_check(app: AppHandle, state: St) -> Option<installer::Up
 }
 
 /// "Update when the launcher closes": the update of `request` starts when the window is closed; the launcher then
-/// stays in the notification area for its time (`texts`: the icon's words) and says when it ends. `None` cancels.
+/// stays in the notification area for its time (`texts`: the icon's words) and says when it ends; where there is no such
+/// icon (not Windows) its window stays minimized instead. `None` cancels.
 #[tauri::command]
 pub fn installer_at_close(state: St, request: Option<InstallRequest>, texts: Option<crate::tray::TrayTexts>) -> AppResult<bool> {
     let next = match request {
@@ -2110,7 +2112,8 @@ pub fn installer_at_close(state: St, request: Option<InstallRequest>, texts: Opt
 }
 
 /// The window is being closed with an update chosen for that moment: the window goes, the icon stays in the
-/// notification area, the update starts. `false` when it could not start (the launcher then simply closes).
+/// notification area, the update starts. Where there is no such icon (not Windows) the window is only minimized: hidden,
+/// nothing would bring it back. `false` when it could not start (the launcher then simply closes).
 pub fn start_at_close(app: &AppHandle) -> bool {
     use std::sync::atomic::Ordering;
     use tauri::Manager;
@@ -2120,16 +2123,21 @@ pub fn start_at_close(app: &AppHandle) -> bool {
         return false;
     }
     state.closing.store(true, Ordering::SeqCst);
-    crate::tray::keep(app, ac.texts, 0.0);
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.hide();
+    if cfg!(windows) {
+        crate::tray::keep(app, ac.texts, 0.0);
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.hide();
+        }
+    } else {
+        crate::tray::rekeep();
+        crate::shell::minimize(app);
     }
     true
 }
 
 /// The end of an update that ran at close: once it is done the launcher quits (after a short while, so its
 /// notification can be read and clicked), unless the window was brought back meanwhile; a failure keeps the icon, so the
-/// player can open the launcher and see why.
+/// player can open the launcher and see why. Where there is no icon (not Windows) a failure brings the window back.
 fn finish_at_close(app: &AppHandle, outcome: &str) {
     use std::sync::atomic::Ordering;
     use tauri::Manager;
@@ -2140,13 +2148,16 @@ fn finish_at_close(app: &AppHandle, outcome: &str) {
     if outcome != "done" || crate::tray::reopened() {
         if crate::tray::reopened() {
             crate::tray::release();
+        } else if !cfg!(windows) {
+            crate::shell::bring_back(app);
         }
         return;
     }
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(15));
-        let shown = app.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false));
+        // Not on Windows: the window was minimized, not hidden, and still counts as visible.
+        let shown = app.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false) && (cfg!(windows) || !w.is_minimized().unwrap_or(false)));
         if crate::tray::reopened() || shown {
             crate::tray::release();
         } else {
@@ -2261,6 +2272,9 @@ pub fn installer_close(app: AppHandle, state: St, choice: String) -> AppResult<(
                     crate::tray::rekeep();
                     let _ = w.hide();
                 } else {
+                    if !cfg!(windows) {
+                        crate::tray::rekeep();
+                    }
                     let _ = w.minimize();
                 }
             }
@@ -2299,7 +2313,26 @@ pub fn installer_open_logs(dir: String) -> AppResult<String> {
     {
         std::process::Command::new(crate::winutil::windows_exe("explorer.exe")).arg(&logs).spawn().map_err(|e| AppError::io(&logs, &e))?;
     }
+    #[cfg(not(windows))]
+    {
+        crate::winutil::xdg_open(&logs).map_err(|e| AppError::io(&logs, &e))?;
+    }
     Ok(logs.display().to_string())
+}
+
+/// A game of the install in `root` runs, whoever started it (with `previous`: or one of the previous versions' games still
+/// there): one that restarted itself or was left open by an earlier launcher is not this launcher's child. Asked before
+/// its files are replaced or removed, since Linux does both under a running program without an error. Always `false` on
+/// Windows, where the files of a running game are locked.
+fn installed_game_runs(root: &Path, previous: bool) -> bool {
+    if cfg!(windows) {
+        return false;
+    }
+    let mut exes = vec![installer::Layout::new(root).game_exe()];
+    if previous {
+        exes.extend(installer::gamever::previous_games(root).into_iter().map(|(_, game)| install::exe_path(&game)));
+    }
+    exes.iter().any(|exe| installer::sys::count_image(exe) > 0)
 }
 
 /// "Revert to the previous version": swaps the game executable with the one the last update kept.
@@ -2311,7 +2344,11 @@ pub fn installer_rollback(state: St, dir: String) -> AppResult<installer::Rollba
     if state.game.status().state == RunState::Running || state.game2.status().state == RunState::Running {
         return Err(AppError::AlreadyRunning);
     }
-    installer::rollback(Path::new(dir.trim())).map_err(AppError::NotAvailable)
+    let root = Path::new(dir.trim());
+    if installed_game_runs(root, false) {
+        return Err(AppError::AlreadyRunning);
+    }
+    installer::rollback(root).map_err(AppError::NotAvailable)
 }
 
 #[tauri::command(async)]
@@ -2323,6 +2360,9 @@ pub fn installer_uninstall(state: St, dir: String, remove_saves: bool) -> AppRes
         return Err(AppError::AlreadyRunning);
     }
     let root = PathBuf::from(dir.trim());
+    if installed_game_runs(&root, true) {
+        return Err(AppError::AlreadyRunning);
+    }
     let lay = installer::Layout::new(&root);
     let report = installer::uninstall(&root, remove_saves).map_err(AppError::NotAvailable)?;
     let game = lay.game().display().to_string();
@@ -2375,6 +2415,28 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("s3l-cmd-{tag}-{}", util::random_hex(4)));
         std::fs::create_dir_all(&dir).unwrap();
         AppState::new(dir, cfg)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_game_of_the_install_is_seen_running_whoever_started_it() {
+        // The stand-in for a running game: a link to this test's own executable (the scan follows links).
+        let stand_in = |game: &Path| {
+            let exe = install::exe_path(game);
+            std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &exe).unwrap();
+        };
+        let base = std::env::temp_dir().join(format!("s3l-runs-{}", util::random_hex(4)));
+        let (current, old) = (base.join("current"), base.join("old"));
+        std::fs::create_dir_all(&current).unwrap();
+        assert!(!installed_game_runs(&current, true));
+        stand_in(&installer::Layout::new(&current).game());
+        assert!(installed_game_runs(&current, false));
+        // a previous version's game counts where its folder is about to be removed
+        stand_in(&old.join("work").join(installer::gamever::PREVIOUS[0].game_dir));
+        assert!(installed_game_runs(&old, true));
+        assert!(!installed_game_runs(&old, false));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
@@ -2534,6 +2596,7 @@ mod tests {
         }
     }
     #[test]
+    #[cfg(windows)]
     fn the_second_players_folder_can_never_be_the_first_ones() {
         assert!(valid_second_dir("userdata-p2").is_ok());
         for bad in ["", "userdata", "UserData", ".hidden", "a/b", r"a\b", "..", "x y", &"a".repeat(41)] {

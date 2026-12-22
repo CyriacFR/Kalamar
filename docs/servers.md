@@ -56,8 +56,8 @@ network accesses with servers added are only these:
 
 What it **never** sends: your game files, your save, your keys, your Windows user name, files from your disk, a
 hardware inventory, an e-mail address, a password of another service. The session it keeps for a server (access and
-refresh tokens) is stored in the launcher's data folder encrypted for your Windows account (DPAPI), never shown or
-logged; logging out deletes it.
+refresh tokens) is stored in the launcher's data folder encrypted for your Windows account (DPAPI; on Linux it is not
+encrypted, only readable by your own user), never shown or logged; logging out deletes it.
 
 Links a server shows open only when you click them, in your browser; the launcher never loads an image or a page from
 a server by itself.

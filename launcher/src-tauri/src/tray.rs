@@ -45,11 +45,13 @@ static APP: Mutex<Option<AppHandle>> = Mutex::new(None);
 static ON_EVENT: std::sync::OnceLock<fn(Event)> = std::sync::OnceLock::new();
 
 #[derive(Clone, Copy)]
+#[cfg_attr(not(windows), allow(dead_code))]
 enum Event {
     Open,
     Quit,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn dispatch(e: Event) {
     if let Some(f) = ON_EVENT.get() {
         f(e);
@@ -165,6 +167,10 @@ pub fn rekeep() {
 
 /// The window is in use again: a transient icon (one that only carried a notification) goes.
 pub fn window_used() {
+    // No icon there: the player using the window again is what brings it back.
+    if !cfg!(windows) {
+        REOPENED.store(true, Ordering::SeqCst);
+    }
     let drop = with(|s| {
         let d = s.shown && !s.kept;
         if d {
@@ -208,6 +214,7 @@ fn quit() {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn menu_words() -> (String, String) {
     with(|s| (s.texts.open.clone(), s.texts.quit.clone()))
 }

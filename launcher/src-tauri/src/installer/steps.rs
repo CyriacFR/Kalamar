@@ -9,6 +9,7 @@ fn s(p: &Path) -> String {
 }
 
 /// A failure of the portable tools' download or unpacking, with the step's log.
+#[cfg(windows)]
 fn portable_fail(e: portable::Error, log: &Path) -> Fail {
     let f = match e {
         portable::Error::Cancelled => return Fail::cancelled(),
@@ -33,16 +34,45 @@ pub(super) fn merge_failure(exit_code: i32) -> &'static str {
     }
 }
 
+/// The memory that is too little to compile with, in bytes (`None`: enough). `fitted` is what the PC is sold with, when
+/// the system tells it: 8 GB of it are asked (an 8 GB PC whose integrated GPU reserves 1 GB shows 7 GB usable and must
+/// pass), and whatever is fitted the compile needs room: a PC that leaves less than 5 GiB to the system (a large share
+/// reserved for the integrated GPU, a memory cap, a virtual machine given less than its firmware says) is told so. Linux
+/// tells the usable memory only: 6 GiB of it are asked, which a PC with 6 GB fitted never shows.
+fn memory_short(fitted: Option<u64>, usable: u64) -> Option<u64> {
+    if let Some(f) = fitted.filter(|&f| f > 0 && f < (8u64 << 30) - (256 << 20)) {
+        return Some(f);
+    }
+    let floor = if fitted.is_some() { 5u64 << 30 } else { 6u64 << 30 };
+    (usable > 0 && usable < floor).then_some(usable)
+}
+
+/// Less than 16 GB (the same reading of the two figures: a PC with 16 GB fitted shows 14 GiB or more usable).
+fn memory_low(fitted: Option<u64>, usable: u64) -> bool {
+    match fitted {
+        Some(f) => f > 0 && f < (16u64 << 30) - (512 << 20),
+        None => usable > 0 && usable < 13u64 << 30,
+    }
+}
+
+/// This Python runs and has the packages the steps import.
+pub(super) fn python_works(p: &Path) -> bool {
+    p.is_file() && prereq::run_capture(p, &["-I", "-c", "import cryptography, numpy, lz4.block; from compression import zstd"], Duration::from_secs(60)).is_some_and(|(c, _)| c == 0)
+}
+
 impl Run {
     // ---- A: checks --------------------------------------------------------------------------------------------
     pub(super) fn step_checks(&mut self) -> StepResult {
-        let arch = |v: &str| std::env::var(v).is_ok_and(|a| a.eq_ignore_ascii_case("ARM64"));
-        if arch("PROCESSOR_ARCHITECTURE") || arch("PROCESSOR_ARCHITEW6432") {
-            return Err(Fail::new("arm64"));
+        #[cfg(windows)]
+        {
+            let arch = |v: &str| std::env::var(v).is_ok_and(|a| a.eq_ignore_ascii_case("ARM64"));
+            if arch("PROCESSOR_ARCHITECTURE") || arch("PROCESSOR_ARCHITEW6432") {
+                return Err(Fail::new("arm64"));
+            }
         }
         let cpu = self.cpu.ok_or_else(|| Fail::new("cpu_v2"))?;
         self.log(&format!("    game compilation target: x86-64-{cpu}"));
-        let mut warnings = Vec::new();
+        let mut warnings: Vec<String> = Vec::new();
         if !needs_player_files(&self.lay) {
             // An existing install (the wizard's or the pre-release installer's) already holds the extracted ExeFS and the merged RomFS:
             // nothing needs the player's dumps or keys again.
@@ -85,28 +115,36 @@ impl Run {
         std::fs::create_dir_all(&self.lay.root).map_err(|e| Fail::io("install_dir", e))?;
         // Everything this run will add, at its peak (each step checks its own share again before it starts).
         self.check_space(StepId::Prereqs)?;
-        // The requirement is on the memory fitted (an 8 GB PC whose integrated GPU reserves 1 GB shows 7 GB usable and
-        // must pass); the compile jobs follow the usable memory.
+        // The requirement is on the memory fitted where it is known (`memory_short`); the compile jobs follow the usable
+        // memory.
         let usable = sys::total_ram().unwrap_or(0);
         let ram = sys::nominal_ram().unwrap_or(0);
         let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
         self.log(&format!("    memory: {:.1} GB fitted, {:.1} GB usable, {} compile jobs", gb(ram), gb(usable), self.jobs));
         // Rounded down to a tenth, so the message never shows the 8 GB it asks for.
         let shown = |b: u64| format!("{}", (gb(b) * 10.0).floor() / 10.0);
-        if ram > 0 && ram < (8u64 << 30) - (256 << 20) {
-            return Err(Fail::new("ram").with("ram", shown(ram)));
+        let fitted = if cfg!(windows) { Some(ram) } else { sys::installed_ram() };
+        if let Some(short) = memory_short(fitted, usable) {
+            return Err(Fail::new("ram").with("ram", shown(short)));
         }
-        // Whatever is fitted, the compile needs room: a PC that leaves less than 5 GiB to Windows (a large share
-        // reserved for the integrated GPU, a memory cap, a virtual machine given less than its firmware says) is told so.
-        if usable > 0 && usable < (5u64 << 30) {
-            return Err(Fail::new("ram").with("ram", shown(usable)));
-        }
-        if ram > 0 && ram < (16u64 << 30) - (512 << 20) {
+        if memory_low(fitted, usable) {
             warnings.push("ram_low".into());
         }
-        let sysroot = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-        if !sysroot.join("System32").join("vulkan-1.dll").is_file() {
-            warnings.push("vulkan_missing".into());
+        #[cfg(windows)]
+        {
+            let sysroot = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+            if !sysroot.join("System32").join("vulkan-1.dll").is_file() {
+                warnings.push("vulkan_missing".into());
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            // The loader is what the game dlopens; without it nothing renders (engine/docs/building.md, "Linux").
+            let known = ["/usr/lib/libvulkan.so.1", "/usr/lib/x86_64-linux-gnu/libvulkan.so.1", "/usr/lib64/libvulkan.so.1"].iter().any(|p| Path::new(p).exists());
+            let ldconfig = std::process::Command::new("ldconfig").arg("-p").output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("libvulkan.so.1"));
+            if !known && !ldconfig {
+                warnings.push("vulkan_missing".into());
+            }
         }
         // Outside the profile, a new folder takes its parent's permissions: on most drives every account of the PC may
         // change the programs the launcher later runs from it. Said, not refused.
@@ -125,44 +163,66 @@ impl Run {
             self.log("    MSYS2 UCRT64 stays the compiler of this install (its objects were compiled with it)");
             return Ok(Flow::Skipped);
         }
-        if portable::toolchain_ready(&self.lay.root) {
-            return Ok(Flow::Skipped);
+        #[cfg(not(windows))]
+        {
+            // Linux builds with the system's clang, lld, Ninja, Python and libraries: nothing is downloaded into the
+            // install folder, and nothing is installed without the player's own package manager (the plan lists what
+            // is missing, engine/docs/building.md "Linux"). Only what the steps still to do use is asked for.
+            let missing = self.system_missing().to_vec();
+            if missing.is_empty() {
+                self.log("    the system has the tools and libraries the next steps use (nothing to download)");
+                return Ok(Flow::Skipped);
+            }
+            // Say what the interpreter is when Python is the one reported: a spawn that failed leaves no other trace.
+            if missing.contains(&"python")
+                && let Some(p) = prereq::on_path("python3").into_iter().next()
+            {
+                let shown = prereq::run_capture(&p, &["-c", "import sys; print(sys.version)"], Duration::from_secs(10));
+                self.log(&format!("    python3 at {}: {shown:?}", p.display()));
+            }
+            Err(Fail::new("linux_tools_missing").with("list", prereq::packages_of(&missing).join(", ")))
         }
-        self.check_space(StepId::Prereqs)?;
-        let root = self.lay.root.clone();
-        let log = self.lay.logs().join("outils.log");
-        let total = portable::bytes(&portable::TOOLCHAIN);
-        self.log(&format!("    downloading llvm-mingw {}, Ninja and the libraries ({:.0} MB) into {}, beside the next steps", portable::LLVM_VERSION, total as f64 / 1e6, self.lay.tools().display()));
-        self.spawn_background_work(
-            StepId::Prereqs,
-            Box::new(move |halt, prog| {
-                let mut lf = std::fs::OpenOptions::new().create(true).append(true).open(&log).ok();
-                let mut note = |line: &str| {
-                    if let Some(f) = lf.as_mut() {
-                        let _ = writeln!(f, "[{}] {line}", now_stamp());
+        #[cfg(windows)]
+        {
+            if portable::toolchain_ready(&self.lay.root) {
+                return Ok(Flow::Skipped);
+            }
+            self.check_space(StepId::Prereqs)?;
+            let root = self.lay.root.clone();
+            let log = self.lay.logs().join("outils.log");
+            let total = portable::bytes(&portable::TOOLCHAIN);
+            self.log(&format!("    downloading llvm-mingw {}, Ninja and the libraries ({:.0} MB) into {}, beside the next steps", portable::LLVM_VERSION, total as f64 / 1e6, self.lay.tools().display()));
+            self.spawn_background_work(
+                StepId::Prereqs,
+                Box::new(move |halt, prog| {
+                    let mut lf = std::fs::OpenOptions::new().create(true).append(true).open(&log).ok();
+                    let mut note = |line: &str| {
+                        if let Some(f) = lf.as_mut() {
+                            let _ = writeln!(f, "[{}] {line}", now_stamp());
+                        }
+                    };
+                    for p in portable::TOOLCHAIN {
+                        note(&format!("pinned {} ({} bytes, sha256 {}) from {}", p.name, p.size, p.sha256, p.url));
                     }
-                };
-                for p in portable::TOOLCHAIN {
-                    note(&format!("pinned {} ({} bytes, sha256 {}) from {}", p.name, p.size, p.sha256, p.url));
-                }
-                let t = Instant::now();
-                let mut last_stage = String::new();
-                let r = portable::ensure_toolchain(&root, halt, &mut |stage, f, bytes| {
-                    let mut p = prog.lock().unwrap_or_else(|e| e.into_inner());
-                    p.fraction = Some(f);
-                    p.stage = Some(stage.to_string());
-                    p.detail = bytes.map(|(d, t)| format!("{:.0}/{:.0}", d as f64 / 1e6, t as f64 / 1e6));
-                    if stage != last_stage {
-                        last_stage = stage.to_string();
+                    let t = Instant::now();
+                    let mut last_stage = String::new();
+                    let r = portable::ensure_toolchain(&root, halt, &mut |stage, f, bytes| {
+                        let mut p = prog.lock().unwrap_or_else(|e| e.into_inner());
+                        p.fraction = Some(f);
+                        p.stage = Some(stage.to_string());
+                        p.detail = bytes.map(|(d, t)| format!("{:.0}/{:.0}", d as f64 / 1e6, t as f64 / 1e6));
+                        if stage != last_stage {
+                            last_stage = stage.to_string();
+                        }
+                    });
+                    match &r {
+                        Ok(_) => note(&format!("toolchain ready in {:.1} s: {}", t.elapsed().as_secs_f64(), portable::toolchain_id())),
+                        Err(e) => note(&format!("failed after {:.1} s: {e}", t.elapsed().as_secs_f64())),
                     }
-                });
-                match &r {
-                    Ok(_) => note(&format!("toolchain ready in {:.1} s: {}", t.elapsed().as_secs_f64(), portable::toolchain_id())),
-                    Err(e) => note(&format!("failed after {:.1} s: {e}", t.elapsed().as_secs_f64())),
-                }
-                r.map(|did| if did { Flow::Done } else { Flow::Skipped }).map_err(|e| portable_fail(e, &log))
-            }),
-        )
+                    r.map(|did| if did { Flow::Done } else { Flow::Skipped }).map_err(|e| portable_fail(e, &log))
+                }),
+            )
+        }
     }
 
     // ---- B2: sources ------------------------------------------------------------------------------------------
@@ -209,36 +269,76 @@ impl Run {
     /// Python 3.14.9 (python.org's embeddable build) with the five packages the steps import, in `<I>\tools\python`;
     /// nothing is installed on the system. An older install's virtual environment (`work\venv`) is kept while it works.
     pub(super) fn step_python(&mut self) -> StepResult {
-        let ready = |p: &Path| p.is_file() && prereq::run_capture(p, &["-I", "-c", "import cryptography, numpy, lz4.block; from compression import zstd"], Duration::from_secs(60)).is_some_and(|(c, _)| c == 0);
         let root = self.lay.root.clone();
-        let portable_py = portable::python_exe(&root);
-        if portable::python_ready(&root) && ready(&portable_py) {
-            return Ok(Flow::Skipped);
-        }
-        if !portable::python_ready(&root) && ready(&self.lay.venv_py()) {
-            self.log("    the Python environment of this install (work\\venv) is kept");
-            return Ok(Flow::Skipped);
-        }
-        self.check_space(StepId::Python)?;
-        let log = self.lay.logs().join("python.log");
-        let mut lf = std::fs::OpenOptions::new().create(true).append(true).open(&log).ok();
-        for p in portable::python_pins() {
-            if let Some(f) = lf.as_mut() {
-                let _ = writeln!(f, "[{}] pinned {} ({} bytes, sha256 {}) from {}", now_stamp(), p.name, p.size, p.sha256, p.url);
+        #[cfg(not(windows))]
+        {
+            // The system's python3 builds a virtual environment in the install folder: nothing is installed outside it.
+            let venv = self.lay.venv();
+            let vpy = self.lay.venv_py();
+            if python_works(&vpy) {
+                return Ok(Flow::Skipped);
             }
+            let Some(base) = prereq::find_python_system() else { return Err(Fail::new("linux_python_missing")) };
+            self.check_space(StepId::Python)?;
+            // Made again even when its interpreter is there: one left without pip (`python3-venv` missing, a cancel), or
+            // whose system Python moved to another version, never works again by itself.
+            self.progress(StepId::Python, Some(0.1), Some("venv".into()), None);
+            let args: Vec<String> = vec!["-m".into(), "venv".into(), s(&venv), "--clear".into()];
+            self.exec_ok(StepId::Python, &base, &args, &root, "python", &mut |_, _| {})?;
+            let req = self.lay.src().join("tools").join("requirements-installer.txt");
+            if !req.is_file() {
+                return Err(Fail::io("requirements-installer.txt", std::io::Error::from(std::io::ErrorKind::NotFound)));
+            }
+            self.progress(StepId::Python, Some(0.4), Some("pip".into()), None);
+            let args = vec![
+                "-m".into(),
+                "pip".into(),
+                "install".into(),
+                "--no-compile".into(),
+                "--disable-pip-version-check".into(),
+                "--only-binary".into(),
+                ":all:".into(),
+                "-r".into(),
+                s(&req),
+            ];
+            let code = self.exec(StepId::Python, &vpy, &args, &root, "python", false, &mut |_, _| {}, &mut |_| {})?;
+            if code != 0 || !python_works(&vpy) {
+                return Err(self.fail_log("python_env", "python"));
+            }
+            self.log("    Python environment ready (system python3, packages installed in work/venv)");
+            Ok(Flow::Done)
         }
-        let cancel = self.inst.cancel.clone();
-        let r = portable::ensure_python(&root, &cancel, &mut |stage, f, bytes| {
-            self.progress(StepId::Python, Some(f), Some(stage.to_string()), bytes.map(|(d, t)| format!("{:.0}/{:.0}", d as f64 / 1e6, t as f64 / 1e6)));
-        });
-        if let Some(f) = lf.as_mut() {
-            let _ = writeln!(f, "[{}] {}", now_stamp(), match &r { Ok(_) => format!("ready: {}", portable::python_id()), Err(e) => format!("failed: {e}") });
+        #[cfg(windows)]
+        {
+            let portable_py = portable::python_exe(&root);
+            if portable::python_ready(&root) && python_works(&portable_py) {
+                return Ok(Flow::Skipped);
+            }
+            if !portable::python_ready(&root) && python_works(&self.lay.venv_py()) {
+                self.log("    the Python environment of this install (work\\venv) is kept");
+                return Ok(Flow::Skipped);
+            }
+            self.check_space(StepId::Python)?;
+            let log = self.lay.logs().join("python.log");
+            let mut lf = std::fs::OpenOptions::new().create(true).append(true).open(&log).ok();
+            for p in portable::python_pins() {
+                if let Some(f) = lf.as_mut() {
+                    let _ = writeln!(f, "[{}] pinned {} ({} bytes, sha256 {}) from {}", now_stamp(), p.name, p.size, p.sha256, p.url);
+                }
+            }
+            let cancel = self.inst.cancel.clone();
+            let r = portable::ensure_python(&root, &cancel, &mut |stage, f, bytes| {
+                self.progress(StepId::Python, Some(f), Some(stage.to_string()), bytes.map(|(d, t)| format!("{:.0}/{:.0}", d as f64 / 1e6, t as f64 / 1e6)));
+            });
+            if let Some(f) = lf.as_mut() {
+                let _ = writeln!(f, "[{}] {}", now_stamp(), match &r { Ok(_) => format!("ready: {}", portable::python_id()), Err(e) => format!("failed: {e}") });
+            }
+            r.map_err(|e| portable_fail(e, &log))?;
+            if !python_works(&portable_py) {
+                return Err(self.fail_log("python_env", "python"));
+            }
+            Ok(Flow::Done)
         }
-        r.map_err(|e| portable_fail(e, &log))?;
-        if !ready(&portable_py) {
-            return Err(self.fail_log("python_env", "python"));
-        }
-        Ok(Flow::Done)
     }
 
     // ---- D: ExeFS and the version check -----------------------------------------------------------------------
@@ -435,7 +535,7 @@ impl Run {
         }
         let cpu = self.cpu.ok_or_else(|| Fail::new("cpu_v2"))?;
         let mut args: Vec<String> = vec![
-            r"tools\build_game.py".into(),
+            s(&self.lay.src().join("tools").join("build_game.py")),
             "--cpu".into(),
             cpu.into(),
             "--version".into(),
@@ -605,7 +705,11 @@ impl Run {
         }
         // Otherwise built here, the old way: needs Git, the .NET 10 SDK and the Visual Studio C++ build tools.
         let Some(git) = self.tool_path("git").or_else(prereq::find_git) else { return Err(Fail::new("xlate_tools_missing")) };
-        if prereq::find_dotnet().is_none() || prereq::find_vs_cpp().is_none() {
+        if prereq::find_dotnet().is_none() {
+            return Err(Fail::new("xlate_tools_missing"));
+        }
+        #[cfg(windows)]
+        if prereq::find_vs_cpp().is_none() {
             return Err(Fail::new("xlate_tools_missing"));
         }
         let mng = self.lay.mng();
@@ -624,23 +728,23 @@ impl Run {
                 self.exec_ok(StepId::Xlate, &git, &args, &root, log, &mut |_, _| {})?;
             }
         }
-        let xl = self.lay.xlate();
-        std::fs::create_dir_all(&xl).map_err(|e| Fail::io("xlate", e))?;
-        if self.lay.xlate_exe().is_file() {
-            self.stash_previous_xlate()?;
-        }
+        // Built in a folder of its own: the translator in place serves the installed game until the new one is ready.
+        let fresh = self.lay.xlate_new();
+        sys::remove_all(&fresh).map_err(|e| Fail::io("xlate", e))?;
+        std::fs::create_dir_all(&fresh).map_err(|e| Fail::io("xlate", e))?;
         std::fs::create_dir_all(self.lay.nuget().join("packages")).map_err(|e| Fail::io("nuget", e))?;
-        std::fs::write(xl.join("NuGet.Config"), NUGET_CONFIG).map_err(|e| Fail::io("NuGet.Config", e))?;
+        // (dotnet looks for it from the project's folder upwards.)
+        std::fs::write(fresh.join("NuGet.Config"), NUGET_CONFIG).map_err(|e| Fail::io("NuGet.Config", e))?;
         let (vpy, src) = (self.venv_py(), self.lay.src());
         self.progress(StepId::Xlate, Some(0.3), Some("build".into()), None);
-        self.exec_ok(StepId::Xlate, &vpy, &[s(&src.join("tools").join("build_xlate.py")), "--out".into(), s(&xl)], &src, "shader-translator", &mut |l, p| {
+        self.exec_ok(StepId::Xlate, &vpy, &[s(&src.join("tools").join("build_xlate.py")), "--out".into(), s(&fresh)], &src, "shader-translator", &mut |l, p| {
             let l = l.trim();
             if l.starts_with("applied ") {
                 p.fraction = Some(p.fraction.unwrap_or(0.3).max(0.35));
             } else if l.contains("Generating native code") {
                 p.fraction = Some(0.75);
                 p.stage = Some("native".into());
-            } else if l.contains(".dll") && l.contains("->") {
+            } else if (l.contains(".dll") || l.contains(".so")) && l.contains("->") {
                 p.fraction = Some(p.fraction.unwrap_or(0.4).max(0.6));
             }
         })?;
@@ -648,10 +752,11 @@ impl Run {
         if let Some(dotnet) = self.tool_path("dotnet") {
             let _ = self.exec(StepId::Xlate, &dotnet, &["build-server".into(), "shutdown".into()], &src, "dotnet-build-server", false, &mut |_, _| {}, &mut |_| {});
         }
-        if !self.lay.xlate_exe().is_file() {
+        if !fresh.join(exe_name(XLATE_STEM)).is_file() || !fresh.join("totk_xlate.id").is_file() {
             return Err(self.fail_log("xlate_missing", "shader-translator"));
         }
-        for p in [self.lay.mng(), self.lay.nuget(), xl.join("ryujinx"), xl.join("xlate"), xl.join("publish")] {
+        self.put_xlate_in_place(&fresh)?;
+        for p in [self.lay.mng(), self.lay.nuget(), fresh] {
             self.remove_intermediate(&p);
         }
         self.state.xlate_inputs = self.xlate_hash.clone();
@@ -690,6 +795,10 @@ impl Run {
         let needs = [self.lay.game_exe(), self.lay.romfs().join("romfs.bin"), self.lay.romfs().join("index.json"), self.lay.xlate_exe()];
         if let Some(m) = needs.iter().find(|p| !p.is_file()) {
             return Err(Fail::new("layout_missing").with("path", s(m)));
+        }
+        if self.lay.previous_game().is_some() {
+            // A copy made while the old game saves could hold half of a save.
+            self.wait_for_no_previous_game(StepId::Layout)?;
         }
         if let Some((v, old)) = self.lay.previous_game() {
             // An install made for a previous game version: the player's data comes along (a copy: the old game keeps
@@ -744,7 +853,7 @@ impl Run {
         // A finished update keeps the previous game for "Revert to the previous version" (build-previous).
         self.swapped = false;
         self.xlate_swapped = false;
-        self.finish_upgrade();
+        self.finish_upgrade()?;
         Ok(Flow::Done)
     }
 }
@@ -756,14 +865,35 @@ impl Run {
     /// without following any link. If one cannot be deleted completely (a file in use, a link it must not follow, a
     /// folder that is not inside the install folder), what is left is reported as a warning and the next update tries
     /// again; the new game is installed all the same.
-    fn finish_upgrade(&mut self) {
+    ///
+    /// The old game stayed playable until here, so what was saved since the layout step comes along first; if that fails,
+    /// nothing is switched or deleted.
+    fn finish_upgrade(&mut self) -> Result<(), Fail> {
         if self.lay.previous_game().is_none() {
-            return;
+            return Ok(());
         }
         if !self.lay.game_exe().is_file() || !self.state.steps.get(StepId::Selftest.name()).is_some_and(|r| r.status == "done") {
-            return;
+            return Ok(());
+        }
+        // Launches of the old game are refused from here on; one that started just before is waited for.
+        loop {
+            self.wait_for_no_previous_game(StepId::Cleanup)?;
+            self.update(true, |s| s.replacing = true);
+            if !gamever::previous_games(&self.lay.root).iter().any(|(_, g)| sys::count_image(&crate::install::exe_path(g)) > 0) {
+                break;
+            }
+        }
+        let carried = self.lay.previous_game().map_or(Ok((0, 0)), |(_, old)| gamever::carry_user_data(&old, &self.lay.game()));
+        match carried {
+            Ok((0, _)) => {}
+            Ok((n, _)) => self.log(&format!("    {n} files written by the old game since then come along too")),
+            Err(e) => {
+                self.update(true, |s| s.replacing = false);
+                return Err(Fail::io("userdata", e));
+            }
         }
         (self.on_root)(&self.lay.game());
+        self.update(true, |s| s.replacing = false);
         self.log(&format!("    the launcher now uses {}", self.lay.game().display()));
         let sizes: Vec<(PathBuf, u64)> = gamever::previous_games(&self.lay.root).into_iter().map(|(_, p)| (p.clone(), sys::dir_size(&p))).collect();
         let mut left = false;
@@ -780,6 +910,7 @@ impl Run {
         if left {
             self.update(true, |s| s.warnings.push("old_game_left".into()));
         }
+        Ok(())
     }
 }
 
@@ -906,7 +1037,7 @@ fn previous_mark(lay: &Layout) -> (String, String) {
 /// (`build-previous` stays the version before). `Some(true)` / `Some(false)` for those, `None` when there was nothing.
 pub fn settle_previous(lay: &Layout) -> Option<bool> {
     let new = previous_new(lay);
-    let kept = new.join("splat3.exe");
+    let kept = new.join(exe_name(GAME_STEM));
     if !kept.is_file() {
         let _ = sys::remove_all(&new);
         return None;
@@ -927,8 +1058,17 @@ pub fn settle_previous(lay: &Layout) -> Option<bool> {
 }
 
 fn dlls(dir: &Path) -> Vec<PathBuf> {
+    // What the game loads beside its executable: the DLLs on Windows, the shared objects on Linux (`libSDL3.so.0`).
     std::fs::read_dir(dir)
-        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dll"))).collect())
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    let name = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+                    name.ends_with(".dll") || (name.starts_with("lib") && name.contains(".so"))
+                })
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -943,7 +1083,7 @@ impl Run {
         let new = previous_new(&self.lay);
         sys::remove_all(&new).map_err(|e| Fail::io("build-previous", e))?;
         std::fs::create_dir_all(&new).map_err(|e| Fail::io("build-previous", e))?;
-        let (exe, kept) = (self.lay.game_exe(), new.join("splat3.exe"));
+        let (exe, kept) = (self.lay.game_exe(), new.join(exe_name(GAME_STEM)));
         if std::fs::hard_link(&exe, &kept).is_err() {
             std::fs::copy(&exe, &kept).map_err(|e| Fail::io("build-previous", e))?;
         }
@@ -963,7 +1103,7 @@ impl Run {
         let prev = self.lay.xlate().join("previous");
         sys::remove_all(&prev).map_err(|e| Fail::io("xlate previous", e))?;
         std::fs::create_dir_all(&prev).map_err(|e| Fail::io("xlate previous", e))?;
-        for n in ["totk_xlate.exe", "totk_xlate.id"] {
+        for n in &[exe_name(XLATE_STEM), "totk_xlate.id".to_string()] {
             let p = self.lay.xlate().join(n);
             if p.is_file() {
                 std::fs::rename(&p, prev.join(n)).map_err(|e| Fail::io("xlate previous", e))?;
@@ -973,14 +1113,32 @@ impl Run {
         Ok(())
     }
 
+    /// Puts the translator built in `from` in the place of the installed one, which is kept aside like the shipped one's
+    /// predecessor. Renamed, not copied: Linux refuses to write over a program that runs (a game open meanwhile). The
+    /// program comes last, so a launcher killed half-way leaves none, which [`recover_interrupted`] puts right.
+    fn put_xlate_in_place(&mut self, from: &Path) -> Result<(), Fail> {
+        let xl = self.lay.xlate();
+        std::fs::create_dir_all(&xl).map_err(|e| Fail::io("xlate", e))?;
+        // A launch of the game waits the instant this takes.
+        self.update(true, |s| s.replacing = true);
+        if self.lay.xlate_exe().is_file() {
+            self.stash_previous_xlate()?;
+        }
+        for n in &["totk_xlate.id".to_string(), exe_name(XLATE_STEM)] {
+            std::fs::rename(from.join(n), xl.join(n)).map_err(|e| Fail::io("xlate", e))?;
+        }
+        self.update(true, |s| s.replacing = false);
+        Ok(())
+    }
+
     /// Puts back the previous executable (kept in `build-previous` once this run relinked) and what
     /// [`Run::stash_previous_xlate`] moved aside.
     pub(super) fn restore_previous(&mut self) {
         if self.swapped {
             let prev = previous_dir(&self.lay);
-            if prev.join("splat3.exe").is_file() {
+            if prev.join(exe_name(GAME_STEM)).is_file() {
                 let _ = std::fs::remove_file(self.lay.game_exe());
-                if std::fs::rename(prev.join("splat3.exe"), self.lay.game_exe()).is_ok() {
+                if std::fs::rename(prev.join(exe_name(GAME_STEM)), self.lay.game_exe()).is_ok() {
                     for d in dlls(&prev) {
                         if let Some(n) = d.file_name() {
                             let _ = std::fs::copy(&d, self.lay.build().join(n));
@@ -994,7 +1152,7 @@ impl Run {
         }
         if self.xlate_swapped {
             let prev = self.lay.xlate().join("previous");
-            for n in ["totk_xlate.exe", "totk_xlate.id"] {
+            for n in &[exe_name(XLATE_STEM), "totk_xlate.id".to_string()] {
                 if prev.join(n).is_file() {
                     let _ = std::fs::remove_file(self.lay.xlate().join(n));
                     let _ = std::fs::rename(prev.join(n), self.lay.xlate().join(n));
@@ -1002,15 +1160,17 @@ impl Run {
             }
             let _ = sys::remove_all(&prev);
             self.xlate_swapped = false;
+            // the record describes the new translator: cleared, so the next run installs it again
+            self.state.xlate_inputs.clear();
         }
     }
 }
 
 /// After an installation that stopped without finishing its step (launcher closed or killed, crash, reboot): removes
 /// the merge tool's temporary copy (it holds a key file derived from prod.keys), settles the second name a compile gave
-/// the executable, and puts back the previous game executable if an older launcher had moved it aside, so the game
-/// launches while the install waits to be resumed. Returns what it did, for the log. Never runs while an installation
-/// is active.
+/// the executable, and puts back the previous game executable if an older launcher had moved it aside, and the previous
+/// translator if the new one was not in place yet, so the game launches while the install waits to be resumed. Returns
+/// what it did, for the log. Never runs while an installation is active.
 pub fn recover_interrupted(root: &Path) -> Vec<String> {
     let lay = Layout::new(root);
     let mut done = Vec::new();
@@ -1022,7 +1182,7 @@ pub fn recover_interrupted(root: &Path) -> Vec<String> {
     if settle_previous(&lay) == Some(true) {
         done.push("previous game executable kept in build-previous".into());
     }
-    let prev = previous_dir(&lay).join("splat3.exe");
+    let prev = previous_dir(&lay).join(exe_name(GAME_STEM));
     if prev.is_file() && !lay.game_exe().is_file() && std::fs::rename(&prev, lay.game_exe()).is_ok() {
         for d in dlls(&previous_dir(&lay)) {
             if let Some(n) = d.file_name() {
@@ -1031,6 +1191,17 @@ pub fn recover_interrupted(root: &Path) -> Vec<String> {
         }
         let _ = sys::remove_all(&previous_dir(&lay));
         done.push("previous game executable restored".into());
+    }
+    let xprev = lay.xlate().join("previous");
+    if xprev.join(exe_name(XLATE_STEM)).is_file() && !lay.xlate_exe().is_file() {
+        // The identity first: a new one may already be there.
+        if xprev.join("totk_xlate.id").is_file() {
+            let _ = std::fs::rename(xprev.join("totk_xlate.id"), lay.xlate().join("totk_xlate.id"));
+        }
+        if std::fs::rename(xprev.join(exe_name(XLATE_STEM)), lay.xlate_exe()).is_ok() {
+            let _ = sys::remove_all(&xprev);
+            done.push("previous shader translator restored".into());
+        }
     }
     done
 }
@@ -1056,7 +1227,7 @@ fn swap_files(a: &Path, b: &Path) -> std::io::Result<()> {
 pub fn rollback(root: &Path) -> Result<RollbackReport, String> {
     let lay = Layout::new(root);
     let prev = previous_dir(&lay);
-    if !prev.join("splat3.exe").is_file() {
+    if !prev.join(exe_name(GAME_STEM)).is_file() {
         return Err("no_previous".into());
     }
     let mut state = StateFile::load(&lay.state()).unwrap_or_default();
@@ -1065,9 +1236,9 @@ pub fn rollback(root: &Path) -> Result<RollbackReport, String> {
     let prev_cpu = mark.get("compile_cpu").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
     let prev_xlate = mark.get("xlate_inputs").and_then(|v| v.as_str()).unwrap_or("").to_string();
     if lay.game_exe().is_file() {
-        swap_files(&lay.game_exe(), &prev.join("splat3.exe")).map_err(|e| e.to_string())?;
+        swap_files(&lay.game_exe(), &prev.join(exe_name(GAME_STEM))).map_err(|e| e.to_string())?;
     } else {
-        std::fs::rename(prev.join("splat3.exe"), lay.game_exe()).map_err(|e| e.to_string())?;
+        std::fs::rename(prev.join(exe_name(GAME_STEM)), lay.game_exe()).map_err(|e| e.to_string())?;
     }
     for d in dlls(&prev) {
         if let Some(n) = d.file_name() {
@@ -1079,8 +1250,8 @@ pub fn rollback(root: &Path) -> Result<RollbackReport, String> {
     }
     let xprev = lay.xlate().join("previous");
     let mut xlate_now = state.xlate_inputs.clone();
-    if xprev.join("totk_xlate.exe").is_file() {
-        for n in ["totk_xlate.exe", "totk_xlate.id"] {
+    if xprev.join(exe_name(XLATE_STEM)).is_file() {
+        for n in &[exe_name(XLATE_STEM), "totk_xlate.id".to_string()] {
             let (cur, old) = (lay.xlate().join(n), xprev.join(n));
             if cur.is_file() && old.is_file() {
                 let _ = swap_files(&cur, &old);
@@ -1158,7 +1329,7 @@ pub fn find_existing(cands: &[PathBuf]) -> Vec<Existing> {
                     dir: root.display().to_string(),
                     kind,
                     game_root: old.display().to_string(),
-                    exe: old.join("build").join("splat3.exe").is_file(),
+                    exe: old.join("build").join(exe_name(GAME_STEM)).is_file(),
                     exefs: false,
                     romfs: false,
                     lift: false,
@@ -1192,7 +1363,7 @@ pub fn find_existing(cands: &[PathBuf]) -> Vec<Existing> {
             source,
             launcher_data: Some(root.join("launcher-data")).filter(|p| p.is_dir()).map(|p| p.display().to_string()),
             needs_files: needs_player_files(&lay),
-            previous: previous_dir(&lay).join("splat3.exe").is_file(),
+            previous: previous_dir(&lay).join(exe_name(GAME_STEM)).is_file(),
             saves: crate::install::save_dir(&lay.game()).is_dir(),
             old_version: None,
         });
@@ -1262,6 +1433,8 @@ pub struct Plan {
     pub game_root: String,
     /// System tools the install uses (empty with the portable tools: nothing is installed on the PC).
     pub tools: Vec<prereq::Tool>,
+    /// Linux: the packages the player has to install first, under their names in the distributions
+    /// ([`prereq::packages_of`]).
     pub missing_packages: Vec<String>,
     pub winget: Option<String>,
     /// Some tool must be installed system-wide: Windows will ask for an administrator's approval (never now).
@@ -1357,7 +1530,7 @@ fn planned_steps(run: &Run, commit: &str) -> (Vec<PlanStep>, f64, f64) {
 /// What a first install needs on this PC, for the welcome screen: free space from the start, space at the end, the
 /// estimated duration with `jobs` compile jobs, and the bytes downloaded.
 pub fn fresh_estimate(jobs: u32) -> (u64, u64, f64, u64) {
-    let uses: Vec<(StepId, space::Use)> = StepId::ALL.iter().filter(|id| !id.always_runs()).map(|&id| (id, space::step_use(id, true, true, 0))).collect();
+    let uses: Vec<(StepId, space::Use)> = StepId::ALL.iter().filter(|id| !id.always_runs()).map(|&id| (id, space::step_use(id, space::FIRST_PORTABLE, true, 0))).collect();
     let need = space::needs(&uses).first().map_or(space::MARGIN, |n| n.1);
     let order: Vec<StepId> = StepId::ALL.iter().copied().filter(|id| !matches!(id, StepId::Prereqs | StepId::Romfs)).collect();
     let fg: Vec<f64> = order.iter().map(|&id| progress::reference_secs_portable(id, jobs)).collect();
@@ -1367,7 +1540,7 @@ pub fn fresh_estimate(jobs: u32) -> (u64, u64, f64, u64) {
 }
 
 /// Free space a folder needs for the install still to do (from what is already there), for the folder check of the
-/// files screen: the portable tools, an in-place merge.
+/// files screen: the tools of a first install, an in-place merge.
 pub fn first_need(lay: &Layout) -> u64 {
     let done = |id: StepId| match id {
         StepId::Prereqs => portable::toolchain_ready(&lay.root),
@@ -1379,7 +1552,7 @@ pub fn first_need(lay: &Layout) -> u64 {
         StepId::Xlate => lay.xlate_exe().is_file(),
         _ => false,
     };
-    let uses: Vec<(StepId, space::Use)> = StepId::ALL.iter().filter(|id| !id.always_runs() && !done(**id)).map(|&id| (id, space::step_use(id, true, true, 0))).collect();
+    let uses: Vec<(StepId, space::Use)> = StepId::ALL.iter().filter(|id| !id.always_runs() && !done(**id)).map(|&id| (id, space::step_use(id, space::FIRST_PORTABLE, true, 0))).collect();
     space::needs(&uses).first().map_or(space::MARGIN, |n| n.1)
 }
 
@@ -1424,7 +1597,7 @@ pub fn update_check(install_dir: &Path, bundle_dir: &Path) -> Option<UpdateCheck
     let (kind, _) = folder_kind(install_dir);
     if matches!(kind, "wizard" | "kit")
         && !lay.game_exe().is_file()
-        && let Some((v, _)) = lay.previous_game().filter(|(_, o)| o.join("build").join("splat3.exe").is_file())
+        && let Some((v, _)) = lay.previous_game().filter(|(_, o)| o.join("build").join(exe_name(GAME_STEM)).is_file())
     {
         let manifest = bundle::load_manifest(bundle_dir)?;
         let (disk_need, _, eta, _) = fresh_estimate(default_jobs());
@@ -1456,7 +1629,9 @@ pub fn update_check(install_dir: &Path, bundle_dir: &Path) -> Option<UpdateCheck
     let req = InstallRequest { install_dir: install_dir.display().to_string(), ..Default::default() };
     let run = dry_run(&req, Some(bundle_dir));
     let (steps, eta, eta_max) = planned_steps(&run, &manifest.commit);
-    let redo: Vec<StepId> = steps.iter().filter(|p| !p.done && !p.id.always_runs()).map(|p| p.id).collect();
+    // A build tool missing from the system is no update: the step that checks them has no work of its own.
+    let checks_only = |id: StepId| id == StepId::Prereqs && run.toolchain == Toolchain::System;
+    let redo: Vec<StepId> = steps.iter().filter(|p| !p.done && !p.id.always_runs() && !checks_only(p.id)).map(|p| p.id).collect();
     let installed_source = installed_source(&lay);
     Some(UpdateCheck {
         install_dir: install_dir.display().to_string(),
@@ -1489,11 +1664,19 @@ pub fn plan(req: &InstallRequest, bundle_dir: Option<&Path>) -> Plan {
     let jobs = run.jobs;
     let (steps, eta, eta_max) = planned_steps(&run, &commit);
     let done = |id: StepId| steps.iter().any(|p| p.id == id && p.done);
-    // What is downloaded, from where: the portable tools (official sources, pinned SHA-256). hactool and the shader
-    // translator come with the launcher.
-    let names = |pins: &[portable::Pin]| pins.iter().map(|p| p.name.to_string()).collect::<Vec<_>>();
+    // What is downloaded, from where: the portable tools (official sources, pinned SHA-256) on Windows; the system's
+    // package manager on Linux, where the launcher installs nothing by itself. hactool and the shader translator come
+    // with the launcher when it carries them.
     let python_needed = !done(StepId::Python);
+    #[cfg(windows)]
+    let names = |pins: &[portable::Pin]| pins.iter().map(|p| p.name.to_string()).collect::<Vec<_>>();
+    #[cfg(windows)]
     let tools_needed = run.portable() && !done(StepId::Prereqs);
+    let shipped = run.shipped.as_ref();
+    // What the system has and lacks for the steps to do, asked once.
+    #[cfg(not(windows))]
+    let system = prereq::detection(&run.system_needs(), run.system_missing());
+    #[cfg(windows)]
     let mut downloads: Vec<Download> = portable::download_groups()
         .into_iter()
         .map(|(id, source, bytes)| {
@@ -1508,11 +1691,28 @@ pub fn plan(req: &InstallRequest, bundle_dir: Option<&Path>) -> Plan {
             Download { id, source, items, needed, bytes }
         })
         .collect();
-    let shipped = run.shipped.as_ref();
+    #[cfg(not(windows))]
+    let mut downloads: Vec<Download> = vec![
+        Download {
+            id: "pypi",
+            source: "https://pypi.org (PyPI, the versions of tools/requirements-installer.txt)".into(),
+            items: vec!["numpy".into(), "lz4".into(), "cryptography".into(), "cffi".into(), "pycparser".into(), "fonttools".into()],
+            needed: python_needed,
+            bytes: 0,
+        },
+        Download {
+            id: "system",
+            source: "the system's package manager (nothing is installed by the launcher)".into(),
+            items: system.missing_packages.clone(),
+            needed: !system.missing_packages.is_empty(),
+            bytes: 0,
+        },
+    ];
+    let _ = python_needed;
     downloads.push(Download {
         id: "shipped",
         source: shipped.map(|t| format!("Kalamar (engine {})", &t.manifest.engine_commit[..t.manifest.engine_commit.len().min(7)])).unwrap_or_default(),
-        items: vec!["hactool.exe".into(), "totk_xlate.exe".into()],
+        items: vec![exe_name(HACTOOL_STEM), exe_name(XLATE_STEM)],
         needed: shipped.is_some() && (!done(StepId::Hactool) || !done(StepId::Xlate)),
         bytes: 0,
     });
@@ -1524,13 +1724,16 @@ pub fn plan(req: &InstallRequest, bundle_dir: Option<&Path>) -> Plan {
     let uses = run.space_steps(StepId::Prereqs);
     let disk_needed = space::needs(&uses).first().map_or(space::MARGIN, |n| n.1);
     let disk_peak_step = space::peak_step(&uses);
-    let tools = if run.portable() { Vec::new() } else { vec![prereq::Tool { id: "msys2", winget: prereq::WINGET_MSYS2, path: Some(prereq::msys_bash().display().to_string()) }] };
+    #[cfg(windows)]
+    let (tools, missing_packages) = (if run.portable() { Vec::new() } else { vec![prereq::Tool { id: "msys2", winget: prereq::WINGET_MSYS2, path: Some(prereq::msys_bash().display().to_string()) }] }, Vec::new());
+    #[cfg(not(windows))]
+    let (tools, missing_packages) = (system.tools, system.missing_packages);
     Plan {
         install_dir: lay.root.display().to_string(),
         game_root: lay.game().display().to_string(),
         needs_admin: false,
         needs_prereqs: false,
-        missing_packages: Vec::new(),
+        missing_packages,
         winget: None,
         tools,
         toolchain: run.toolchain,
@@ -1580,7 +1783,7 @@ pub fn uninstall(root: &Path, remove_saves: bool) -> Result<UninstallReport, Str
         return Err("not_wizard_install".into());
     }
     let g = lay.game();
-    let mut targets = vec![lay.src(), lay.root.join("src.new"), lay.tools(), lay.venv(), lay.nuget(), lay.xlate(), previous_dir(&lay), previous_new(&lay)];
+    let mut targets = vec![lay.src(), lay.root.join("src.new"), lay.tools(), lay.venv(), lay.nuget(), lay.xlate(), lay.xlate_new(), previous_dir(&lay), previous_new(&lay)];
     let mut kept = Vec::new();
     // The game folder of this version and, when the install was not updated, those of the previous versions: what the
     // wizard made in them goes, the player's data stays unless the separate box is ticked.
@@ -1639,6 +1842,11 @@ pub fn uninstall(root: &Path, remove_saves: bool) -> Result<UninstallReport, Str
 mod tests {
     use super::*;
 
+    /// The runtime library a game build copies beside its executable.
+    fn test_lib() -> &'static str {
+        if cfg!(windows) { "SDL3.dll" } else { "libSDL3.so.0" }
+    }
+
     /// An install folder outside the profile is said (its permissions come from its parent).
     #[test]
     fn an_install_folder_outside_the_profile_is_flagged() {
@@ -1672,7 +1880,7 @@ mod tests {
         touch(&lay.src().join("recomp").join("gen.py"));
         touch(&lay.userdata().join("profile").join("save").join("u").join("save.dat"));
         touch(&lay.logs().join("lift.log"));
-        touch(&lay.game().join(PREVIOUS_DIR).join("splat3.exe"));
+        touch(&lay.game().join(PREVIOUS_DIR).join(exe_name(GAME_STEM)));
         touch(&lay.lift().join("main").join("main_0000.c"));
         // something the wizard did not make, in the same folders
         touch(&root.join("Jouer.cmd"));
@@ -1756,18 +1964,90 @@ mod tests {
         // killed during the merge: its temporary copy (with a derived key file) is left in the game folder
         touch(&lay.game().join("update-merge-abc").join("hactool.keys"));
         // killed during an update's compile: the previous executable is in build-previous, none in build
-        touch(&lay.game().join(PREVIOUS_DIR).join("splat3.exe"));
-        touch(&lay.game().join(PREVIOUS_DIR).join("SDL3.dll"));
+        touch(&lay.game().join(PREVIOUS_DIR).join(exe_name(GAME_STEM)));
+        touch(&lay.game().join(PREVIOUS_DIR).join(test_lib()));
         std::fs::create_dir_all(lay.build()).unwrap();
         let done = recover_interrupted(&root);
         assert_eq!(done.len(), 2, "{done:?}");
         assert!(lay.merge_temps().is_empty());
-        assert!(lay.game_exe().is_file() && lay.build().join("SDL3.dll").is_file());
+        assert!(lay.game_exe().is_file() && lay.build().join(test_lib()).is_file());
         assert!(!lay.game().join(PREVIOUS_DIR).exists());
         // nothing to do the second time
         assert!(recover_interrupted(&root).is_empty());
         sys::remove_all(&root).unwrap();
     }
+
+    #[test]
+    fn a_translator_built_here_replaces_the_installed_one_only_once_it_is_ready() {
+        let root = std::env::temp_dir().join(format!("s3l-xlate-{}", crate::util::random_hex(4)));
+        let lay = Layout::new(&root);
+        let (xl, fresh, prev) = (lay.xlate(), lay.xlate_new(), lay.xlate().join("previous"));
+        let write = |dir: &Path, what: &str| {
+            std::fs::create_dir_all(dir).unwrap();
+            for n in [exe_name(XLATE_STEM), "totk_xlate.id".to_string()] {
+                std::fs::write(dir.join(n), what).unwrap();
+            }
+        };
+        let read = |dir: &Path| [exe_name(XLATE_STEM), "totk_xlate.id".to_string()].map(|n| std::fs::read_to_string(dir.join(n)).unwrap_or_default());
+        write(&xl, "old");
+        write(&fresh, "new");
+        let mut run = dry_run(&InstallRequest { install_dir: root.display().to_string(), ..Default::default() }, None);
+        run.put_xlate_in_place(&fresh).unwrap();
+        assert_eq!((read(&xl), read(&prev)), (["new", "new"].map(String::from), ["old", "old"].map(String::from)));
+        assert!(!run.inst.snapshot().replacing);
+        // a later step failed: the installed pair comes back
+        run.state.xlate_inputs = "new".into();
+        run.restore_previous();
+        assert_eq!(read(&xl), ["old", "old"]);
+        assert!(run.state.xlate_inputs.is_empty(), "the next run installs the new translator again");
+        assert!(!prev.exists());
+        // killed between the two renames: the new identity is there, no program; the previous pair comes back
+        write(&prev, "old");
+        std::fs::remove_file(lay.xlate_exe()).unwrap();
+        std::fs::write(xl.join("totk_xlate.id"), "new").unwrap();
+        assert_eq!(recover_interrupted(&root), ["previous shader translator restored"]);
+        assert_eq!(read(&xl), ["old", "old"]);
+        // a pair kept by a finished update stays the rollback's
+        write(&prev, "older");
+        assert!(recover_interrupted(&root).is_empty());
+        assert_eq!((read(&xl), read(&prev)), (["old", "old"].map(String::from), ["older", "older"].map(String::from)));
+        sys::remove_all(&root).unwrap();
+    }
+
+    #[test]
+    fn eight_gigabytes_pass_whatever_the_graphics_reserve() {
+        let gib = |n: f64| (n * (1u64 << 30) as f64) as u64;
+        // the fitted memory is known
+        assert_eq!(memory_short(Some(gib(8.0)), gib(6.9)), None);
+        assert_eq!(memory_short(Some(gib(6.0)), gib(5.8)), Some(gib(6.0)));
+        assert_eq!(memory_short(Some(gib(8.0)), gib(4.5)), Some(gib(4.5)), "too little left to the system");
+        assert!(memory_low(Some(gib(8.0)), gib(7.6)) && !memory_low(Some(gib(16.0)), gib(13.9)));
+        // only the usable memory is (Linux)
+        assert_eq!(memory_short(None, gib(6.9)), None);
+        assert_eq!(memory_short(None, gib(5.8)), Some(gib(5.8)), "6 GB fitted");
+        assert!(memory_low(None, gib(7.6)) && !memory_low(None, gib(15.0)));
+        // unknown: nothing to say
+        assert_eq!((memory_short(None, 0), memory_short(Some(0), 0)), (None, None));
+        assert!(!memory_low(None, 0) && !memory_low(Some(0), 0));
+    }
+
+    /// An installed game asks for the system's tools only when a step of the run uses them.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_run_asks_the_system_only_for_what_its_steps_use() {
+        let (root, _, req) = built_install("needs");
+        let needs = |files: &[(&str, &str)]| {
+            let b = make_bundle(&root.join(format!("b-{}", crate::util::random_hex(4))), files, "c1");
+            dry_run(&req, Some(&b)).system_needs()
+        };
+        // (the Python of this made-up install does not run)
+        let python = prereq::SystemNeeds { compile: false, hactool: false, xlate: false, python: true };
+        assert_eq!(needs(&BASE), python);
+        assert_eq!(needs(&with(&[("runtime/vk.c", "vk 2")])), prereq::SystemNeeds { compile: true, ..python });
+        assert_eq!(needs(&with(&[("tools/build_xlate.py", "xlate 2")])), prereq::SystemNeeds { xlate: true, ..python });
+        sys::remove_all(&root).unwrap();
+    }
+
     #[test]
     fn unchanged_source_files_keep_their_timestamps() {
         let root = std::env::temp_dir().join(format!("s3l-mtime-{}", crate::util::random_hex(4)));
@@ -1793,11 +2073,11 @@ mod tests {
         assert_eq!(rollback(&root).unwrap_err(), "no_previous");
         std::fs::create_dir_all(lay.build()).unwrap();
         std::fs::write(lay.game_exe(), b"new").unwrap();
-        std::fs::write(lay.build().join("SDL3.dll"), b"dll-new").unwrap();
+        std::fs::write(lay.build().join(test_lib()), b"dll-new").unwrap();
         let prev = lay.game().join(PREVIOUS_DIR);
         std::fs::create_dir_all(&prev).unwrap();
-        std::fs::write(prev.join("splat3.exe"), b"old").unwrap();
-        std::fs::write(prev.join("SDL3.dll"), b"dll-old").unwrap();
+        std::fs::write(prev.join(exe_name(GAME_STEM)), b"old").unwrap();
+        std::fs::write(prev.join(test_lib()), b"dll-old").unwrap();
         std::fs::write(prev.join(PREVIOUS_MARK), r#"{"commit":"kit"}"#).unwrap();
         let mut st = StateFile::default();
         st.steps.insert("compile".into(), StepRecord { status: "done".into(), commit: "a105da5".into(), ..Default::default() });
@@ -1807,7 +2087,7 @@ mod tests {
         assert!(StateFile::load(&lay.state()).unwrap().compile_cpu.is_empty());
         assert_eq!((r.now.as_str(), r.previous.as_str()), ("kit", "a105da5"));
         assert_eq!(std::fs::read(lay.game_exe()).unwrap(), b"old");
-        assert_eq!(std::fs::read(lay.build().join("SDL3.dll")).unwrap(), b"dll-old");
+        assert_eq!(std::fs::read(lay.build().join(test_lib())).unwrap(), b"dll-old");
         // the next update rebuilds: the compile record is the old one
         assert!(!StateFile::load(&lay.state()).unwrap().done_with(StepId::Compile, "a105da5"));
         let r2 = rollback(&root).unwrap();
@@ -1971,33 +2251,33 @@ mod tests {
         let lay = Layout::new(&root);
         std::fs::create_dir_all(lay.build()).unwrap();
         std::fs::write(lay.game_exe(), b"v1").unwrap();
-        std::fs::write(lay.build().join("SDL3.dll"), b"dll").unwrap();
+        std::fs::write(lay.build().join(test_lib()), b"dll").unwrap();
         let req = InstallRequest { install_dir: root.display().to_string(), ..Default::default() };
         let mut run = dry_run(&req, None);
         // Nothing relinked: both names are one file, nothing is kept.
         run.prepare_previous().unwrap();
-        assert!(previous_new(&lay).join("splat3.exe").is_file() && previous_new(&lay).join("SDL3.dll").is_file());
+        assert!(previous_new(&lay).join(exe_name(GAME_STEM)).is_file() && previous_new(&lay).join(test_lib()).is_file());
         assert_eq!(settle_previous(&lay), Some(false));
         assert!(!previous_new(&lay).exists() && !previous_dir(&lay).exists());
         assert_eq!(std::fs::read(lay.game_exe()).unwrap(), b"v1");
         // Relinked the way the linker does it: a new file renamed over the old name.
         run.prepare_previous().unwrap();
-        std::fs::write(lay.build().join("splat3.exe.tmp"), b"v2-new").unwrap();
-        std::fs::rename(lay.build().join("splat3.exe.tmp"), lay.game_exe()).unwrap();
+        std::fs::write(lay.build().join(format!("{}.tmp", exe_name(GAME_STEM))), b"v2-new").unwrap();
+        std::fs::rename(lay.build().join(format!("{}.tmp", exe_name(GAME_STEM))), lay.game_exe()).unwrap();
         assert_eq!(settle_previous(&lay), Some(true));
-        assert_eq!(std::fs::read(previous_dir(&lay).join("splat3.exe")).unwrap(), b"v1");
+        assert_eq!(std::fs::read(previous_dir(&lay).join(exe_name(GAME_STEM))).unwrap(), b"v1");
         assert_eq!(std::fs::read(lay.game_exe()).unwrap(), b"v2-new");
         assert!(!previous_new(&lay).exists());
         // An update that found nothing to relink keeps the version before as the rollback.
         run.prepare_previous().unwrap();
         assert_eq!(settle_previous(&lay), Some(false));
-        assert_eq!(std::fs::read(previous_dir(&lay).join("splat3.exe")).unwrap(), b"v1");
+        assert_eq!(std::fs::read(previous_dir(&lay).join(exe_name(GAME_STEM))).unwrap(), b"v1");
         // A compile interrupted after its link is settled at the next start.
         run.prepare_previous().unwrap();
-        std::fs::write(lay.build().join("splat3.exe.tmp"), b"v3-newer").unwrap();
-        std::fs::rename(lay.build().join("splat3.exe.tmp"), lay.game_exe()).unwrap();
+        std::fs::write(lay.build().join(format!("{}.tmp", exe_name(GAME_STEM))), b"v3-newer").unwrap();
+        std::fs::rename(lay.build().join(format!("{}.tmp", exe_name(GAME_STEM))), lay.game_exe()).unwrap();
         assert_eq!(recover_interrupted(&root), vec!["previous game executable kept in build-previous".to_string()]);
-        assert_eq!(std::fs::read(previous_dir(&lay).join("splat3.exe")).unwrap(), b"v2-new");
+        assert_eq!(std::fs::read(previous_dir(&lay).join(exe_name(GAME_STEM))).unwrap(), b"v2-new");
         // The rollback swaps them.
         rollback(&root).unwrap();
         assert_eq!(std::fs::read(lay.game_exe()).unwrap(), b"v2-new");
@@ -2006,6 +2286,7 @@ mod tests {
 
     #[test]
     fn the_update_check_of_the_play_page() {
+        // (On Linux too, with or without the system's build tools: they do not make an update.)
         let (root, lay, _) = built_install("check");
         let same = make_bundle(&root.join("same"), &BASE, "c0");
         let c = update_check(&root, &same).unwrap();
@@ -2144,28 +2425,72 @@ mod tests {
             assert_eq!(std::fs::read(lay.game().join("userdata-p2").join("profile").join("save").join("save.dat")).unwrap(), b"SAVE-P2");
             assert!(!lay.userdata().join("shader-cache").exists() && !lay.userdata().join("pipeline-cache.bin").exists(), "the caches the old game derived are rebuilt");
             assert!(called.lock().unwrap().is_empty(), "the launcher keeps the old game until the checks passed");
-            assert!(old.join("userdata").join("profile").join("save").join("save.dat").is_file() && old.join("build").join("splat3.exe").is_file());
+            assert!(old.join("userdata").join("profile").join("save").join("save.dat").is_file() && old.join("build").join(exe_name(GAME_STEM)).is_file());
             // the cleanup step before the self-checks passed (or after a failed one): nothing is switched or deleted
-            run.finish_upgrade();
+            run.finish_upgrade().unwrap();
             assert!(old.is_dir() && called.lock().unwrap().is_empty());
-            // after them: switched (the settings file comes along), then the old folder is deleted
+            // after them: switched (the settings file comes along), then the old folder is deleted; what the old game saved
+            // since the layout step is in the new one
+            put(&old.join("userdata").join("profile").join("save").join("save.dat"), b"LATER SAVE");
+            let later = std::fs::File::options().write(true).open(old.join("userdata").join("profile").join("save").join("save.dat")).unwrap();
+            later.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
+            drop(later);
             run.state.steps.insert(StepId::Selftest.name().into(), StepRecord { status: "done".into(), ..Default::default() });
-            run.finish_upgrade();
+            run.finish_upgrade().unwrap();
             assert_eq!(*called.lock().unwrap(), [lay.game()]);
             assert!(!old.exists());
             assert_eq!(std::fs::read(lay.build().join("kalamar.ini")).unwrap(), b"[display]\nfullscreen = 1\n");
-            assert!(lay.userdata().join("profile").join("save").join("save.dat").is_file() && lay.game_exe().is_file());
+            assert_eq!(std::fs::read(lay.userdata().join("profile").join("save").join("save.dat")).unwrap(), b"LATER SAVE");
+            assert!(lay.game_exe().is_file() && !run.inst.snapshot().replacing);
             assert!(lay.previous_game().is_none() && !gamever::is_outdated_root(&lay.game()));
             assert!(run.inst.lock().snap.warnings.is_empty());
             // never removed while the new game is not there
             let (root2, lay2, old2) = old_install("nonew", v);
             let mut run2 = run_for(&root2, Arc::new(|_| {}));
             run2.state.steps.insert(StepId::Selftest.name().into(), StepRecord { status: "done".into(), ..Default::default() });
-            run2.finish_upgrade();
+            run2.finish_upgrade().unwrap();
             assert!(old2.is_dir() && !lay2.game().exists());
             sys::remove_all(&root).unwrap();
             sys::remove_all(&root2).unwrap();
         }
+    }
+
+    #[test]
+    fn an_old_game_still_open_at_the_end_is_waited_for_and_its_last_save_is_kept() {
+        let (root, lay, old) = old_install("open", &gamever::PREVIOUS[0]);
+        let mut run = run_for(&root, Arc::new(|_| {}));
+        new_game_built(&lay);
+        run.step_layout().unwrap();
+        // a stand-in for the old game that stays open for about three seconds
+        let exe = crate::install::exe_path(&old);
+        let (program, args): (PathBuf, &[&str]) = if cfg!(windows) {
+            (PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join("PING.EXE"), &["-n", "4", "127.0.0.1"])
+        } else {
+            (PathBuf::from("/bin/bash"), &["-c", "sleep 3; :"])
+        };
+        std::fs::remove_file(&exe).unwrap();
+        std::fs::copy(program, &exe).unwrap();
+        let mut game = std::process::Command::new(&exe).args(args).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let t = std::time::Instant::now();
+        while sys::count_image(&exe) == 0 && t.elapsed() < std::time::Duration::from_secs(2) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // it saves after the update has begun to wait
+        let save = old.join("userdata").join("profile").join("save").join("save.dat");
+        let saver = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            put(&save, b"LAST SAVE");
+            let f = std::fs::File::options().write(true).open(&save).unwrap();
+            f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
+            let _ = game.wait();
+        });
+        run.state.steps.insert(StepId::Selftest.name().into(), StepRecord { status: "done".into(), ..Default::default() });
+        run.finish_upgrade().unwrap();
+        assert!(t.elapsed() >= std::time::Duration::from_secs(2), "waited {:?}", t.elapsed());
+        saver.join().unwrap();
+        assert_eq!(std::fs::read(lay.userdata().join("profile").join("save").join("save.dat")).unwrap(), b"LAST SAVE");
+        assert!(!old.exists());
+        sys::remove_all(&root).unwrap();
     }
 
     #[test]
@@ -2177,7 +2502,7 @@ mod tests {
         let left = root.join("work").join(v112.game_dir);
         let left_save = left.join("userdata").join("profile").join("save").join("save.dat");
         put(&left_save, b"OLDER SAVE");
-        put(&left.join("build").join("splat3.exe"), b"exe");
+        put(&left.join("build").join(exe_name(GAME_STEM)), b"exe");
         let f = std::fs::File::options().write(true).open(&left_save).unwrap();
         f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(86_400)).unwrap();
         drop(f);
@@ -2189,7 +2514,7 @@ mod tests {
         run.step_layout().unwrap();
         assert_eq!(std::fs::read(lay.userdata().join("profile").join("save").join("save.dat")).unwrap(), b"SAVE");
         run.state.steps.insert(StepId::Selftest.name().into(), StepRecord { status: "done".into(), ..Default::default() });
-        run.finish_upgrade();
+        run.finish_upgrade().unwrap();
         assert!(!old.exists() && !left.exists());
         assert!(run.inst.lock().snap.warnings.is_empty());
         sys::remove_all(&root).unwrap();
@@ -2200,7 +2525,7 @@ mod tests {
         for v in &gamever::PREVIOUS {
             let (root, lay, old) = old_install("uninst", v);
             let r = uninstall(&root, false).unwrap();
-            assert!(!old.join("exefs").exists() && !old.join("romfs").exists() && !old.join("build").join("splat3.exe").exists() && !lay.state().exists());
+            assert!(!old.join("exefs").exists() && !old.join("romfs").exists() && !old.join("build").join(exe_name(GAME_STEM)).exists() && !lay.state().exists());
             assert!(old.join("userdata").join("profile").join("save").join("save.dat").is_file() && old.join("build").join("kalamar.ini").is_file());
             assert!(r.kept.iter().any(|k| k.contains(v.game_dir)), "{:?}", r.kept);
             sys::remove_all(&root).unwrap();
@@ -2216,6 +2541,10 @@ mod tests {
         touch(&lay.game().join("userdata"));
         assert!(run.step_layout().is_err());
         assert!(old.join("userdata").join("profile").join("save").join("save.dat").is_file());
+        // the same at the end of the update: not switched, the old game not deleted
+        run.state.steps.insert(StepId::Selftest.name().into(), StepRecord { status: "done".into(), ..Default::default() });
+        assert!(run.finish_upgrade().is_err() && !run.inst.snapshot().replacing);
+        assert!(old.join("userdata").join("profile").join("save").join("save.dat").is_file());
         sys::remove_all(&root).unwrap();
     }
 
@@ -2224,11 +2553,26 @@ mod tests {
         let root = std::env::temp_dir().join(format!("s3l-plan-{}", crate::util::random_hex(4)));
         let p = plan(&InstallRequest { install_dir: root.display().to_string(), ..Default::default() }, None);
         let ids: Vec<&str> = p.downloads.iter().map(|d| d.id).collect();
-        assert_eq!(ids, ["python", "pypi", "llvm", "ninja", "sdl3", "msys2", "shipped"]);
+        #[cfg(windows)]
+        {
+            assert_eq!(ids, ["python", "pypi", "llvm", "ninja", "sdl3", "msys2", "shipped"]);
+            // nothing on the system: no administrator, no agreement for system tools, everything in the folder
+            assert!(!p.needs_admin && !p.needs_prereqs && p.tools.is_empty() && p.toolchain == Toolchain::Portable);
+            assert_eq!(p.download_bytes, portable::bytes(&portable::all_pins()));
+        }
+        #[cfg(not(windows))]
+        {
+            // Linux: the packages of the system's manager (listed, never installed by the launcher) and the Python
+            // environment's wheels; nothing downloaded into the install folder.
+            assert_eq!(ids, ["pypi", "system", "shipped"]);
+            assert!(!p.needs_admin && !p.needs_prereqs && p.toolchain == Toolchain::System);
+            assert_eq!(p.tools.len(), prereq::SYSTEM_TOOLS.len(), "a first install uses them all");
+            assert!(p.tools.iter().all(|t| t.path.is_some()) || !p.missing_packages.is_empty(), "a missing tool is named");
+            let system = p.downloads.iter().find(|d| d.id == "system").unwrap();
+            assert_eq!((system.needed, &system.items), (!p.missing_packages.is_empty(), &p.missing_packages));
+            assert_eq!(p.download_bytes, 0);
+        }
         assert!(p.downloads.iter().find(|d| d.id == "pypi").unwrap().needed);
-        // nothing on the system: no administrator, no agreement for system tools, everything in the folder
-        assert!(!p.needs_admin && !p.needs_prereqs && p.tools.is_empty() && p.toolchain == Toolchain::Portable);
-        assert_eq!(p.download_bytes, portable::bytes(&portable::all_pins()));
         // 10 GB of RomFS and the rest, nowhere near the 65 GB asked before
         assert!((12 * space::GB..18 * space::GB).contains(&p.disk_needed), "{}", p.disk_needed);
         assert!(!p.existing && !p.foreign);
@@ -2258,6 +2602,8 @@ mod tests {
         let lay = Layout::new(&root);
         let all = first_need(&lay);
         assert_eq!(all, need);
+        // the plan of that folder asks for the same
+        assert_eq!(plan(&InstallRequest { install_dir: root.display().to_string(), ..Default::default() }, None).disk_needed, need);
         touch(&lay.romfs().join("romfs.bin"));
         touch(&lay.romfs().join("index.json"));
         assert!(first_need(&lay) < all - 10 * space::GB, "the merged RomFS is there");
