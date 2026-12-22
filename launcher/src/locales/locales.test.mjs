@@ -40,10 +40,15 @@ test("every id of the installer has its English text", () => {
   // Codes the run handles itself, never shown.
   const internal = ["cancelled", "bg_failed"];
   const errors = ids(/(?:Fail::new|fail_log)\("(\w+)"/g).filter((c) => !internal.includes(c));
+  // Check the translations even when the Linux platform layer is built separately.
+  const linuxTools = ["clang", "lld", "llvm_ar", "ninja", "make", "cc", "pkg_config", "python", "git", "dotnet"];
   const tools = ids(/SystemTool \{ id: "(\w+)"/g);
+  if (src.some((s) => s.includes("struct SystemTool"))) {
+    for (const id of linuxTools) assert.ok(tools.includes(id), "missing system tool: " + id);
+  }
   const downloads = ids(/Download \{\s*id: "(\w+)"/g);
-  assert.ok(errors.length > 10 && tools.length > 5 && downloads.length > 2, "the codes are found in the source");
-  const wanted = [...errors.map((c) => `e.${c}`), ...tools.map((t) => `tool.${t}`), ...downloads.map((d) => `dl.${d}`)];
+  assert.ok(errors.length > 10 && downloads.length > 2, "the codes are found in the source");
+  const wanted = [...errors.map((c) => `e.${c}`), ...[...linuxTools, ...tools].map((t) => `tool.${t}`), ...downloads.map((d) => `dl.${d}`)];
   assert.deepEqual([...new Set(wanted)].filter((k) => !(k in install)), [], "keys missing in en/install");
 });
 
