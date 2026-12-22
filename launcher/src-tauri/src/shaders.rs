@@ -141,6 +141,7 @@ impl Preparation {
         let mut cmd = Command::new(&spec.exe);
         cmd.args(&spec.args).current_dir(&spec.cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(err);
         launch::apply_env(&mut cmd, &spec.env_remove, &spec.env);
+        sys::clean_child_env(&mut cmd);
         sys::build_command(&mut cmd, false);
         // In a job of its own: stopping ends the engine and the translators it started, and so does the launcher's end.
         let job = Arc::new(sys::Job::new(false).map_err(|e| AppError::io(&spec.exe, &e))?);

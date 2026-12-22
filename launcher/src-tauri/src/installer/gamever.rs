@@ -137,6 +137,8 @@ const SAVE_DIRS: [&str; 2] = ["save", "save-tx"];
 const SAVE_UID: &str = "account.uid";
 /// In `save-tx`, what is no save yet: the working copy of a run and an unfinished staging copy.
 const SAVE_UNCOMMITTED: [&str; 2] = ["work", "new"];
+/// The beginning of the name of the folder that keeps a save another one replaced, beside it.
+const SAVE_ASIDE: &str = "save-replaced-";
 /// The end of the name of a file being copied ([`copy_file`]).
 const PART: &str = ".carry-part";
 
@@ -206,8 +208,14 @@ fn carry_save(from: &Path, to: &Path, files: &mut u64, skipped: &mut u64) -> std
         return Err(e);
     }
     // Stopped anywhere below, `to` holds an older save than `from` or a part of the same one: the next run ends the work.
-    for d in SAVE_DIRS.iter().rev().map(|d| to.join(d)).filter(|d| d.exists()) {
-        remove_tree_no_follow(&d)?;
+    // The replaced save is set aside, never deleted: file times alone say which one the player wants.
+    let aside = to.join(format!("{SAVE_ASIDE}{}-{}", crate::util::now_secs(), crate::util::random_hex(2)));
+    for d in SAVE_DIRS.iter().rev().filter(|d| to.join(d).exists()) {
+        std::fs::create_dir_all(&aside)?;
+        std::fs::rename(to.join(d), aside.join(d))?;
+    }
+    if aside.exists() && to.join(SAVE_UID).is_file() {
+        std::fs::copy(to.join(SAVE_UID), aside.join(SAVE_UID))?;   // the name of the folder under save/
     }
     if from.join(SAVE_UID).is_file() {
         copy_file(&from.join(SAVE_UID), &to.join(SAVE_UID))?;
@@ -570,6 +578,10 @@ mod tests {
             assert_eq!(text(new.join("playtime.txt")), "2");
             assert_eq!(text(new.join("account.uid")), "UID");
             assert!(!new.join("save-carry").exists());
+            let aside: Vec<_> = std::fs::read_dir(&new).unwrap().flatten().map(|e| e.path()).filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(SAVE_ASIDE)).collect();
+            assert_eq!(aside.len(), 1, "the replaced save is kept, once");
+            assert_eq!((text(aside[0].join("save/uid/a.sav")), text(aside[0].join("save/uid/gone.sav")), text(aside[0].join("save-tx/ready-0000000001/a.sav")), text(aside[0].join("account.uid"))),
+                ("A1".into(), "GONE".into(), "R1".into(), "UID".into()));
             std::fs::remove_dir_all(&i).unwrap();
         }
     }
