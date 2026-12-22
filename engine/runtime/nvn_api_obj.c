@@ -663,13 +663,20 @@ static uint64_t pace(uint64_t *target, uint64_t now, uint64_t period) {
     return 0;
 }
 
-static void sleep_until(uint64_t deadline) {
+static void sleep_until(uint64_t deadline, int input_gate) {
     for (;;) {
         uint64_t now = kern_now_ns();
         if (now >= deadline) return;
         uint64_t d = deadline - now;
-        if (d >= 2000000) plat_sleep_ms((uint32_t)(d / 1000000 - 1));
-        else plat_yield();
+        if (d < 2000000) {
+            plat_yield();
+        } else if (input_gate) {
+            // Reclaim the core before the final yields, within the existing timing margin.
+            NVN_BLOCKING();
+            plat_sleep_ms((uint32_t)(d / 1000000 - 1));
+        } else {
+            plat_sleep_ms((uint32_t)(d / 1000000 - 1));
+        }
     }
 }
 
@@ -742,7 +749,19 @@ static void li_reset(void) {
     __atomic_store_n(&li.live, 0, __ATOMIC_RELEASE);
 }
 
-// The lead from a frame's measured work: the largest of the last LL_FRAMES plus a margin, at most a period.
+// A single slow frame should not force early input for the entire history.
+// Keep the peak for two frames and keep repeated slow frames for the full window.
+static uint64_t input_work_estimate(const uint64_t *work, unsigned n, uint64_t period) {
+    uint64_t peak = 0, second = 0;
+    for (unsigned i = 0; i < LL_FRAMES; i++) {
+        if (work[i] >= peak) second = peak, peak = work[i];
+        else if (work[i] > second) second = work[i];
+    }
+    if (period < 33333333 || n < 2 || work[(n - 1) % LL_FRAMES] == peak ||
+        work[(n - 2) % LL_FRAMES] == peak) return peak;
+    return second;
+}
+
 static void li_lead(uint64_t now, uint64_t passed, uint64_t slot, uint64_t period) {
     if (!li.slot) {
         // the first frame with a state read was still paced by the acquire: its time says nothing. Half a period to
@@ -753,8 +772,7 @@ static void li_lead(uint64_t now, uint64_t passed, uint64_t slot, uint64_t perio
         uint64_t work = now - passed;
         li.work[li.n++ % LL_FRAMES] = work < period ? work : period;
     }
-    uint64_t lead = 0;
-    for (int i = 0; i < LL_FRAMES; i++) if (li.work[i] > lead) lead = li.work[i];
+    uint64_t lead = input_work_estimate(li.work, li.n, period);
     lead += LL_MARGIN_NS;
     li.lead = lead > period ? period : lead;
     li.slot = slot, li.period = period;
@@ -787,7 +805,7 @@ static void first_gate(void) {
     plat_mutex_unlock(&li.lock);
     if (at > now && at - now < 100000000ull) {
         uint64_t p0 = perf_begin();
-        sleep_until(at);
+        sleep_until(at, 1);
         perf_end(PERF_PACE, p0);
         now = kern_now_ns();
     }
@@ -840,7 +858,7 @@ void nvn_input_gate(void) {
     plat_mutex_unlock(&li.lock);
     if (at > now && at - now < 100000000ull) {
         uint64_t p0 = perf_begin();
-        sleep_until(at);
+        sleep_until(at, 1);
         perf_end(PERF_PACE, p0);
         now = kern_now_ns();
     }
@@ -886,7 +904,7 @@ NVN_API(nvnWindowAcquireTexture) {
     if (low && ll.w == o && __atomic_load_n(&li.live, __ATOMIC_ACQUIRE)) at = 0;   // the frame waits at its input read
     if (at) {
         uint64_t p0 = perf_begin();
-        sleep_until(at);
+        sleep_until(at, 0);   // already inside NVN_BLOCKING
         perf_end(PERF_PACE, p0);
     }
     if (low && (ll.w == o || !ll.w)) ll.w = o, ll.acquired = kern_now_ns();
