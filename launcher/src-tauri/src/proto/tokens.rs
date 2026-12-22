@@ -1,7 +1,7 @@
 //! The login session of one server: access and refresh tokens (`api.md`, "Tokens"). Stored in the launcher's data
 //! folder (`online\<server id>\session.dat`, never in a repository or a log), encrypted for the Windows user with DPAPI
-//! (`CryptProtectData`): the file is useless on another account or machine. Removing the server deletes it; logging
-//! out deletes it. The tokens never reach the page.
+//! (`CryptProtectData`): the file is useless on another account or machine. Elsewhere it is not encrypted, only readable by
+//! its owner (mode 0600). Removing the server deletes it; logging out deletes it. The tokens never reach the page.
 
 use crate::error::{AppError, AppResult};
 use crate::util;
@@ -71,11 +71,14 @@ pub fn save(server_dir: &Path, s: &Session) -> AppResult<()> {
     let json = serde_json::to_vec(s).map_err(|e| AppError::Internal(e.to_string()))?;
     let mut out = MAGIC.to_vec();
     out.extend(protect(&json)?);
-    util::atomic_write(&path(server_dir), &out)
+    util::atomic_write_private(&path(server_dir), &out)
 }
 
 pub fn load(server_dir: &Path) -> Option<Session> {
-    let bytes = std::fs::read(path(server_dir)).ok()?;
+    let file = path(server_dir);
+    #[cfg(unix)]
+    restrict(&file);
+    let bytes = std::fs::read(file).ok()?;
     let body = bytes.strip_prefix(MAGIC)?;
     serde_json::from_slice(&unprotect(body)?).ok()
 }
@@ -119,8 +122,16 @@ fn dpapi(data: &[u8], encrypt: bool) -> Option<Vec<u8>> {
     Some(v)
 }
 
-// Other systems (the launcher targets Windows; this keeps the crate building elsewhere): the file is only as private
-// as the data folder.
+/// A session saved by an earlier version, or copied from another data folder, may be readable by other users.
+#[cfg(unix)]
+fn restrict(file: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if std::fs::metadata(file).is_ok_and(|m| m.permissions().mode() & 0o077 != 0) {
+        let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
+// Other systems: not encrypted, the file's mode (0600) keeps other users out (`util::atomic_write_private`, `restrict`).
 #[cfg(not(windows))]
 fn protect(data: &[u8]) -> AppResult<Vec<u8>> {
     Ok(data.to_vec())
@@ -159,6 +170,22 @@ mod tests {
         // answers without usable tokens are refused
         assert!(Session::from_answer(&json!({"access_token": "a b", "refresh_token": "x"}), "g").is_none());
         assert!(Session::from_answer(&json!({"access_token": "a"}), "g").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_session_file_is_for_this_user_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("s3l-tokmode-{}", util::random_hex(4)));
+        let mode = || std::fs::metadata(path(&d)).unwrap().permissions().mode() & 0o777;
+        let s = Session::from_answer(&json!({"access_token": "a", "refresh_token": "r"}), "guest").unwrap();
+        save(&d, &s).unwrap();
+        assert_eq!(mode(), 0o600);
+        // one saved by an earlier version is corrected when it is read
+        std::fs::set_permissions(path(&d), std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(load(&d), Some(s));
+        assert_eq!(mode(), 0o600);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -1,10 +1,11 @@
 //! Bringing the game's window to the front ("Back to the game"). Windows only; elsewhere it reports nothing found. And
-//! the process-wide safety of program and DLL lookups.
+//! the process-wide safety of program and DLL lookups, and the desktop's opener elsewhere (`xdg-open`).
 
 use std::path::PathBuf;
 
 /// A program of Windows by its full path in System32 (`GetSystemDirectoryW`), never a bare name: Windows looks for a
 /// bare name in the launcher's own folder first, so a file dropped next to a portable launcher would run instead.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn system_exe(name: &str) -> PathBuf {
     #[cfg(windows)]
     {
@@ -24,9 +25,51 @@ pub fn system_exe(name: &str) -> PathBuf {
 }
 
 /// A program of the Windows folder itself (`explorer.exe`), by its full path: the parent of System32.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn windows_exe(name: &str) -> PathBuf {
     let sys = system_exe("x");
     sys.parent().and_then(|s| s.parent()).map(|w| w.join(name)).unwrap_or_else(|| PathBuf::from(r"C:\Windows").join(name))
+}
+
+/// Opens a folder or a URL with the desktop's own program (`xdg-open`, no shell involved: the target is one argument). An
+/// AppImage's environment does not reach it: a file manager or a browser must load the system's libraries, not the bundled
+/// ones. Only a failure to start is reported; the wait is in a thread, since `xdg-open` may last as long as the browser.
+#[cfg(not(windows))]
+pub fn xdg_open(target: impl AsRef<std::ffi::OsStr>) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new("xdg-open");
+    cmd.arg(target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if let Some(appdir) = std::env::var_os("APPDIR").map(PathBuf::from).filter(|d| d.is_absolute()) {
+        for (name, left) in env_without_appdir(std::env::vars_os(), &appdir) {
+            match left {
+                Some(value) => cmd.env(name, value),
+                None => cmd.env_remove(name),
+            };
+        }
+    }
+    crate::installer::sys::clean_child_env(&mut cmd);
+    let mut child = cmd.spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// The variables of `vars` that name something inside the mounted AppImage (`PATH`, `XDG_DATA_DIRS`, `GTK_PATH`,
+/// `GIO_EXTRA_MODULES`...), each with what is left of its list without those entries, or `None` when nothing is. Told by
+/// the value and not by the name, so that the player's own settings stay.
+#[cfg(not(windows))]
+fn env_without_appdir(vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>, appdir: &std::path::Path) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
+    let mut changes = Vec::new();
+    for (name, value) in vars {
+        let all: Vec<PathBuf> = std::env::split_paths(&value).collect();
+        let kept: Vec<&PathBuf> = all.iter().filter(|p| !p.starts_with(appdir)).collect();
+        if kept.len() < all.len() {
+            let left = if kept.iter().all(|p| p.as_os_str().is_empty()) { None } else { std::env::join_paths(kept).ok() };
+            changes.push((name, left));
+        }
+    }
+    changes
 }
 
 /// At start-up: the DLLs loaded from now on by name come from System32 only (`SetDefaultDllDirectories`), never from
@@ -44,6 +87,7 @@ pub fn harden() {
 /// Chooses the window to focus among `(window id, owner pid, title)`: one owned by `pid` first, else one owned by
 /// another process of the game (the game restarts itself once on a first launch, and the new process is not our
 /// child), never the second local player's window (its title starts with `Kalamar`).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn pick_window(windows: &[(isize, u32, String)], pid: Option<u32>, game_pids: &[u32]) -> Option<isize> {
     let ours = |w: &&(isize, u32, String)| !w.2.starts_with("Kalamar");
     pid.and_then(|p| windows.iter().find(|w| w.1 == p).map(|w| w.0))
@@ -210,6 +254,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_appimage_s_own_paths_do_not_reach_the_opened_program() {
+        let vars = [
+            ("PATH", "/tmp/.mount_Kal/usr/bin:/usr/local/bin:/usr/bin"),
+            ("XDG_DATA_DIRS", "/tmp/.mount_Kal/usr/share:/usr/share"),
+            ("GTK_PATH", "/tmp/.mount_Kal/usr/lib/gtk-3.0"),
+            ("GIO_EXTRA_MODULES", "/tmp/.mount_Kal/usr/lib/gio/modules:"),
+            ("APPDIR", "/tmp/.mount_Kal"),
+            // the player's own settings, and a folder that only starts with the same letters
+            ("GTK_THEME", "Adwaita:dark"),
+            ("GDK_PIXBUF_MODULE_FILE", "/opt/mine/loaders.cache"),
+            ("HOME", "/tmp/.mount_Kalamar"),
+            ("EMPTY", ""),
+        ];
+        let got = env_without_appdir(vars.map(|(k, v)| (std::ffi::OsString::from(k), std::ffi::OsString::from(v))), std::path::Path::new("/tmp/.mount_Kal"));
+        let got: Vec<(&str, Option<&str>)> = got.iter().map(|(k, v)| (k.to_str().unwrap(), v.as_deref().map(|v| v.to_str().unwrap()))).collect();
+        assert_eq!(got, [("PATH", Some("/usr/local/bin:/usr/bin")), ("XDG_DATA_DIRS", Some("/usr/share")), ("GTK_PATH", None), ("GIO_EXTRA_MODULES", None), ("APPDIR", None)]);
     }
 
     #[test]
