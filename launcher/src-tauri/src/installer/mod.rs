@@ -1632,7 +1632,7 @@ impl Run {
             let t0 = Instant::now();
             let mut last_tick = Instant::now() - Duration::from_secs(1);
             let code = loop {
-                let st = child.try_wait();
+                let st = job.try_wait(&mut child);
                 if h2.load(Ordering::SeqCst) {
                     job.terminate();
                 }
@@ -1738,7 +1738,7 @@ impl Run {
                 self.inst.lock().job = None;
                 return Err(Fail { log: Some(log_path), ..Fail::new("bg_failed") });
             }
-            let status = child.try_wait();
+            let status = job.try_wait(&mut child);
             self.read_new(&log_path, &mut offset, &mut partial, &mut prog, parse);
             if last_tick.elapsed() >= Duration::from_millis(500) {
                 tick(&mut prog);

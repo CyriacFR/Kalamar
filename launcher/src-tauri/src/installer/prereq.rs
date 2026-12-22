@@ -31,6 +31,7 @@ pub fn msys_packages() -> Vec<String> {
 pub fn run_capture(exe: &Path, args: &[&str], timeout: Duration) -> Option<(i32, String)> {
     let mut cmd = Command::new(exe);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    sys::clean_child_env(&mut cmd);
     sys::no_window(&mut cmd);
     let mut child = cmd.spawn().ok()?;
     let out = child.stdout.take();
@@ -68,6 +69,7 @@ fn env_dir(var: &str) -> Option<PathBuf> {
     std::env::var_os(var).map(PathBuf::from)
 }
 
+#[cfg(windows)]
 pub fn find_git() -> Option<PathBuf> {
     let mut c = on_path("git.exe");
     c.push(PathBuf::from(r"C:\Program Files\Git\cmd\git.exe"));
@@ -77,12 +79,25 @@ pub fn find_git() -> Option<PathBuf> {
     c.into_iter().find(|p| p.is_file())
 }
 
+#[cfg(windows)]
 pub fn find_dotnet() -> Option<PathBuf> {
     let mut c = on_path("dotnet.exe");
     c.push(PathBuf::from(r"C:\Program Files\dotnet\dotnet.exe"));
     c.into_iter()
         .filter(|p| p.is_file())
         .find(|d| run_capture(d, &["--list-sdks"], T).is_some_and(|(_, out)| out.lines().any(|l| l.trim_start().starts_with("10."))))
+}
+
+#[cfg(not(windows))]
+pub fn find_git() -> Option<PathBuf> {
+    on_path("git").into_iter().next()
+}
+
+/// `dotnet` with an SDK 10 (`dotnet --list-sdks`), which the shader translator's NativeAOT publish needs.
+#[cfg(not(windows))]
+pub fn find_dotnet() -> Option<PathBuf> {
+    let d = on_path("dotnet").into_iter().next()?;
+    dotnet_sdk_10().then_some(d)
 }
 
 fn is_py313(p: &Path) -> bool {
@@ -198,6 +213,7 @@ impl Detection {
     }
 }
 
+#[cfg(windows)]
 pub fn detect() -> Detection {
     let s = |p: Option<PathBuf>| p.map(|p| p.display().to_string());
     let bash = msys_bash();
@@ -245,6 +261,202 @@ pub fn winget_outcome(code: i32) -> WingetOutcome {
     }
 }
 
+// ---- Linux: the system's tools ---------------------------------------------------------------------------------
+
+/// A tool the Linux build takes from the system (`engine/docs/building.md`, "Linux"), and the packages that provide it.
+#[cfg(not(windows))]
+#[derive(Debug, Clone, Copy)]
+pub struct SystemTool {
+    /// Stable id the interface translates: `clang`, `lld`, `ninja`, `python`, ...
+    pub id: &'static str,
+    /// The package on Arch, and on most distributions.
+    pub package: &'static str,
+    /// The package on Debian and Ubuntu.
+    pub debian: &'static str,
+    /// File names looked for on `PATH`, in order.
+    pub names: &'static [&'static str],
+}
+
+#[cfg(not(windows))]
+pub const SYSTEM_TOOLS: [SystemTool; 10] = [
+    SystemTool { id: "clang", package: "clang", debian: "clang", names: &["clang"] },
+    SystemTool { id: "lld", package: "lld", debian: "lld", names: &["ld.lld", "lld"] },
+    // `build_game.py` falls back on the system archiver the same way.
+    SystemTool { id: "llvm_ar", package: "binutils", debian: "binutils", names: &["llvm-ar", "ar"] },
+    SystemTool { id: "ninja", package: "ninja", debian: "ninja-build", names: &["ninja"] },
+    SystemTool { id: "make", package: "make", debian: "make", names: &["make", "gmake"] },
+    SystemTool { id: "cc", package: "gcc", debian: "gcc", names: &["cc"] },
+    // Only this check runs it (the link names its libraries itself): without it no library could be looked for.
+    SystemTool { id: "pkg_config", package: "pkgconf", debian: "pkg-config", names: &["pkg-config", "pkgconf"] },
+    SystemTool { id: "python", package: "python", debian: "python3-venv", names: &["python3"] },
+    SystemTool { id: "git", package: "git", debian: "git", names: &["git"] },
+    SystemTool { id: "dotnet", package: "dotnet-sdk", debian: "dotnet-sdk-10.0", names: &["dotnet"] },
+];
+
+/// The development libraries the game links against: id, `pkg-config` name, package on Arch, package on Debian and
+/// Ubuntu.
+#[cfg(not(windows))]
+pub const SYSTEM_LIBS: [(&str, &str, &str, &str); 5] = [
+    ("sdl3", "sdl3", "sdl3", "libsdl3-dev"),
+    ("opus", "opus", "opus", "libopus-dev"),
+    ("vpx", "vpx", "libvpx", "libvpx-dev"),
+    ("zstd", "libzstd", "zstd", "libzstd-dev"),
+    ("vulkan", "vulkan", "vulkan-headers vulkan-icd-loader", "libvulkan-dev"),
+];
+
+/// The static C++ library (`libstdc++.a`, which the game links): id, and the package of the distributions that keep it
+/// apart from the compiler (Fedora).
+#[cfg(not(windows))]
+pub const STATIC_LIBSTDCXX: (&str, &str) = ("libstdcxx", "libstdc++-static");
+
+/// What a run still builds with the system's tools. A step whose result is there asks for none, so an installed game
+/// that is up to date needs nothing of the system, and an update only what its own steps use.
+#[cfg(not(windows))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SystemNeeds {
+    /// The game is compiled and linked.
+    pub compile: bool,
+    /// hactool is built (`build_hactool.py`).
+    pub hactool: bool,
+    /// The shader translator is built (`build_xlate.py`).
+    pub xlate: bool,
+    /// The install folder has no working Python environment.
+    pub python: bool,
+}
+
+#[cfg(not(windows))]
+impl SystemNeeds {
+    /// A first install.
+    pub const ALL: SystemNeeds = SystemNeeds { compile: true, hactool: true, xlate: true, python: true };
+
+    /// Whether one of those steps uses the tool or library `id`.
+    pub fn uses(&self, id: &str) -> bool {
+        match id {
+            "clang" => self.compile || self.xlate,
+            "llvm_ar" => self.compile || self.hactool,
+            "make" | "cc" => self.hactool,
+            "git" => self.hactool || self.xlate,
+            "dotnet" => self.xlate,
+            "python" => self.python,
+            // lld, Ninja, pkg-config and the libraries: the game's own build.
+            _ => self.compile,
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn find_system_tool(tool: &SystemTool) -> Option<PathBuf> {
+    tool.names.iter().find_map(|n| on_path(n).into_iter().next())
+}
+
+/// `pkg-config --exists <name>`: a development library with its headers.
+#[cfg(not(windows))]
+fn pkg_ready(pkg_config: &Path, name: &str) -> bool {
+    run_capture(pkg_config, &["--exists", name], T).is_some_and(|(c, _)| c == 0)
+}
+
+/// Whether clang finds `libstdc++.a`: it prints the bare name of a file it does not find. A missing clang is reported as
+/// such, not here.
+#[cfg(not(windows))]
+fn static_libstdcxx_ready() -> bool {
+    let Some(clang) = on_path("clang").into_iter().next() else { return true };
+    run_capture(&clang, &["-print-file-name=libstdc++.a"], T).is_none_or(|(_, out)| out.trim() != "libstdc++.a")
+}
+
+/// The system tools and libraries that the steps of `needs` use and that are not there (`engine/docs/building.md`,
+/// "Linux"). It starts several programs: a caller keeps the answer.
+#[cfg(not(windows))]
+pub fn system_missing(needs: &SystemNeeds) -> Vec<&'static str> {
+    let mut missing: Vec<&'static str> = SYSTEM_TOOLS.iter().filter(|t| needs.uses(t.id) && find_system_tool(t).is_none()).map(|t| t.id).collect();
+    if needs.uses("dotnet") && !missing.contains(&"dotnet") && !dotnet_sdk_10() {
+        missing.push("dotnet");
+    }
+    if needs.uses("python") && !missing.contains(&"python") && !python_usable() {
+        missing.push("python");
+    }
+    if needs.compile {
+        // Without pkg-config nothing can be said of the libraries: it alone is reported, not five that may be there.
+        if let Some(pkg_config) = SYSTEM_TOOLS.iter().find(|t| t.id == "pkg_config").and_then(find_system_tool) {
+            missing.extend(SYSTEM_LIBS.iter().filter(|(_, name, _, _)| !pkg_ready(&pkg_config, name)).map(|(id, _, _, _)| *id));
+        }
+        if !static_libstdcxx_ready() {
+            missing.push(STATIC_LIBSTDCXX.0);
+        }
+    }
+    missing
+}
+
+/// The packages that provide what [`system_missing`] reports, for the plan and the error screen: the Arch name, then the
+/// Debian and Ubuntu one when it differs (`sdl3 (libsdl3-dev)`).
+#[cfg(not(windows))]
+pub fn packages_of(missing: &[&str]) -> Vec<String> {
+    let both = |arch: &str, debian: &str| if arch == debian { arch.to_string() } else { format!("{arch} ({debian})") };
+    missing
+        .iter()
+        .map(|id| {
+            let tool = SYSTEM_TOOLS.iter().find(|t| t.id == *id).map(|t| both(t.package, t.debian));
+            let lib = || SYSTEM_LIBS.iter().find(|(i, _, _, _)| i == id).map(|(_, _, arch, debian)| both(arch, debian));
+            tool.or_else(lib).unwrap_or_else(|| if *id == STATIC_LIBSTDCXX.0 { STATIC_LIBSTDCXX.1.to_string() } else { id.to_string() })
+        })
+        .collect()
+}
+
+/// .NET SDK 10 (`dotnet --list-sdks`), which the shader translator's NativeAOT publish needs.
+#[cfg(not(windows))]
+fn dotnet_sdk_10() -> bool {
+    on_path("dotnet")
+        .into_iter()
+        .next()
+        .is_some_and(|d| run_capture(&d, &["--list-sdks"], T).is_some_and(|(_, out)| out.lines().any(|l| l.trim_start().starts_with("10."))))
+}
+
+/// The `python3` programs to try, the system's own first: a shell session can put a tool environment's older Python
+/// ahead on PATH, and that one is not the interpreter the build needs.
+#[cfg(not(windows))]
+pub fn python3_candidates() -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = ["/usr/bin/python3", "/usr/local/bin/python3"].iter().map(PathBuf::from).collect();
+    for p in on_path("python3") {
+        if !v.contains(&p) {
+            v.push(p);
+        }
+    }
+    v
+}
+
+/// Whether this `python3` runs and is 3.14 or later (`compression.zstd` is in that standard library). `venv` and pip
+/// problems are the Python step's to report, with its log.
+#[cfg(not(windows))]
+fn python_is_new_enough(p: &Path) -> bool {
+    // A single retry covers a spawn that failed because the interpreter was momentarily unavailable.
+    (0..2).any(|_| {
+        run_capture(p, &["-c", "import sys; print(sys.version_info >= (3, 14))"], T).is_some_and(|(c, out)| c == 0 && out.trim() == "True")
+    })
+}
+
+#[cfg(not(windows))]
+pub fn python_usable() -> bool {
+    python3_candidates().iter().any(|p| python_is_new_enough(p))
+}
+
+#[cfg(not(windows))]
+pub fn find_python_system() -> Option<PathBuf> {
+    python3_candidates().into_iter().find(|p| python_is_new_enough(p))
+}
+
+#[cfg(not(windows))]
+pub fn detect() -> Detection {
+    detection(&SystemNeeds::ALL, &system_missing(&SystemNeeds::ALL))
+}
+
+/// The tools the steps of `needs` use, and the packages to install for `missing` ([`system_missing`]'s answer for the same
+/// needs). A tool that is there but cannot be used (Python before 3.14, a .NET SDK other than 10) has no path.
+#[cfg(not(windows))]
+pub fn detection(needs: &SystemNeeds, missing: &[&'static str]) -> Detection {
+    let path = |t: &SystemTool| find_system_tool(t).filter(|_| !missing.contains(&t.id)).map(|p| p.display().to_string());
+    let tools: Vec<Tool> = SYSTEM_TOOLS.iter().filter(|t| needs.uses(t.id)).map(|t| Tool { id: t.id, winget: t.package, path: path(t) }).collect();
+    Detection { tools, missing_packages: packages_of(missing), winget: None }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,6 +484,7 @@ mod tests {
         assert_eq!(winget_outcome(1), WingetOutcome::Failed);
     }
 
+    #[cfg(windows)]
     #[test]
     fn capture_times_out_and_reads_output() {
         let sys = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
@@ -281,5 +494,62 @@ mod tests {
         assert_eq!(out.trim(), "hi");
         assert!(run_capture(&cmd, &["/C", "ping -n 5 127.0.0.1 >NUL"], Duration::from_millis(200)).is_none());
         assert!(run_capture(Path::new(r"Z:\none.exe"), &[], T).is_none());
+    }
+
+    /// The detection reports only known ids, and a tool it finds is a file that exists. (The CI runner has no game
+    /// build tools, so this does not require them: whether a machine is ready is what the plan screen shows.)
+    #[cfg(unix)]
+    #[test]
+    fn linux_system_tool_detection_is_consistent() {
+        let known: Vec<&str> = SYSTEM_TOOLS.iter().map(|t| t.id).chain(SYSTEM_LIBS.iter().map(|(id, _, _, _)| *id)).chain([STATIC_LIBSTDCXX.0]).collect();
+        let missing = system_missing(&SystemNeeds::ALL);
+        for id in &missing {
+            assert!(known.contains(id), "unknown id {id}");
+        }
+        // Without pkg-config the libraries are not reported: they may well be there.
+        if missing.contains(&"pkg_config") {
+            assert!(!SYSTEM_LIBS.iter().any(|(id, _, _, _)| missing.contains(id)), "{missing:?}");
+        }
+        let d = detection(&SystemNeeds::ALL, &missing);
+        assert_eq!(d.tools.len(), SYSTEM_TOOLS.len());
+        assert_eq!(d.missing_packages.len(), missing.len());
+        assert!(d.tools.iter().all(|t| t.path.is_none() == missing.contains(&t.id)), "a tool without a path is a missing one: {d:?}");
+        for tool in &SYSTEM_TOOLS {
+            if let Some(p) = find_system_tool(tool) {
+                assert!(p.is_file(), "{}: {}", tool.id, p.display());
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_packages_are_named_for_both_families_of_distributions() {
+        assert_eq!(packages_of(&["clang", "ninja", "sdl3", "zstd", "libstdcxx"]), ["clang", "ninja (ninja-build)", "sdl3 (libsdl3-dev)", "zstd (libzstd-dev)", "libstdc++-static"]);
+        for id in SYSTEM_TOOLS.iter().map(|t| t.id).chain(SYSTEM_LIBS.iter().map(|(id, _, _, _)| *id)) {
+            assert!(!packages_of(&[id])[0].contains('_'), "{id} has a package name, not its id");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_tools_of_the_steps_left_are_asked_for() {
+        let none = SystemNeeds { compile: false, hactool: false, xlate: false, python: false };
+        assert!(system_missing(&none).is_empty(), "an up-to-date game needs nothing of the system");
+        assert!(detection(&none, &[]).tools.is_empty());
+        let ids = |n: &SystemNeeds| SYSTEM_TOOLS.iter().map(|t| t.id).filter(|id| n.uses(id)).collect::<Vec<_>>();
+        assert_eq!(ids(&SystemNeeds { compile: true, ..none }), ["clang", "lld", "llvm_ar", "ninja", "pkg_config"]);
+        assert_eq!(ids(&SystemNeeds { hactool: true, ..none }), ["llvm_ar", "make", "cc", "git"]);
+        assert_eq!(ids(&SystemNeeds { xlate: true, ..none }), ["clang", "git", "dotnet"]);
+        assert_eq!(ids(&SystemNeeds { python: true, ..none }), ["python"]);
+        assert_eq!(ids(&SystemNeeds::ALL).len(), SYSTEM_TOOLS.len());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capture_times_out_and_reads_output() {        let (code, out) = run_capture(Path::new("sh"), &["-c", "echo hi"], T).unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(out.trim(), "hi");
+        assert!(run_capture(Path::new("sh"), &["-c", "sleep 5"], Duration::from_millis(200)).is_none());
+        assert!(run_capture(Path::new("/nonexistent/kalamar-no-such-tool"), &[], T).is_none());
     }
 }
