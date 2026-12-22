@@ -1869,14 +1869,19 @@ static int chunked_on(void) {
     return SC.workers > 0 && SC.chunks > 1 && !vk_dump_armed;
 }
 
-int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t fence) {
+void vk_exec_sweep_pins(void) {
     VkExec *ex = &X;
-    SC.rec_t0 = kern_now_ns();
-    if (!x_ready) state_reset(ex), vk_dump_init(), x_ready = 1;
     const tex_t *keep[9];   // the render targets carry over to this submission (set_rt compares them by pointer)
     memcpy(keep, ex->rt.color, sizeof ex->rt.color);
     keep[8] = ex->rt.depth;
     nvn_pins_sweep(nvn_submit_count(), keep, 9);
+}
+
+int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t fence) {
+    VkExec *ex = &X;
+    SC.rec_t0 = kern_now_ns();
+    if (!x_ready) state_reset(ex), vk_dump_init(), x_ready = 1;
+    vk_exec_sweep_pins();
     ex->cb = cb;
     ex->fence = fence;
     ex->recorded = 0;

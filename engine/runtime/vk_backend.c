@@ -62,8 +62,9 @@ static void take(PresentJob *j, int *gen) {
     *gen = vk_framegen_factor() > 1 && !vk_present_capturing()
                ? vk_framegen_ingest(j->image, j->format, j->w, j->h, j->has_crop ? j->crop : NULL)
                : 0;
-    if (!*gen) vk_present_blit(j->image, VK_IMAGE_LAYOUT_GENERAL, j->format, j->w, j->h, j->has_crop ? j->crop : NULL);
-    uint64_t f = vk_sync_submit(NULL, 0);   // a timeline value after the blit: deferred destruction waits for the blit too
+    uint64_t f = 0;
+    if (!*gen) f = vk_present_blit(j->image, VK_IMAGE_LAYOUT_GENERAL, j->format, j->w, j->h, j->has_crop ? j->crop : NULL);
+    if (!f) f = vk_sync_submit(NULL, 0);   // generated, skipped or memory work still outstanding
     if (j->value && f != j->value)
         rt_fatal("vk: the present of frame %llu signalled %llu, queued as %llu", (unsigned long long)j->frame,
                  (unsigned long long)f, (unsigned long long)j->value);

@@ -249,6 +249,8 @@ static void gpu_stats(PerfGpu *g) {
 }
 
 // Weak stand-in for vk_exec.c's replay: only empty recordings ({OP_BEGIN, OP_END}) can be submitted.
+WEAK void vk_exec_sweep_pins(void) {}
+
 WEAK int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t fence) {
     (void)cb, (void)fence;
     for (int i = 0; i < n; i++) {
@@ -445,33 +447,74 @@ uint64_t vk_sync_reserve(void) {
     return v;
 }
 
+// sub_lock serializes assignment through successful queue submission and publication.
+static uint64_t begin_value(void) {
+    vk_mem_dirty_submit();
+    cur_fence = vk_sync_issued() + 1;
+    vk_mem_note_fence(cur_fence);
+    return cur_fence;
+}
+
+static void publish_value(uint64_t fence) {
+    plat_mutex_lock(&st_lock);
+    __atomic_store_n(&issued, fence, __ATOMIC_RELEASE);
+    plat_cond_broadcast(&cv_work);
+    plat_mutex_unlock(&st_lock);
+}
+
+// Keep the binary signal indexed by swapchain image. The timeline covers the blit,
+// not the presentation engine's subsequent use of that binary semaphore.
+VkResult vk_sync_blit(const VkSubmitInfo2 *blit, VkFence slot, uint64_t *value) {
+    vk_sync_start();
+    VkCtx *c = vk_ctx();
+    plat_mutex_lock(&sub_lock);
+    VkSubmitInfo2 si = *blit;
+    VkSemaphoreSubmitInfo signals[2];
+    uint64_t fence = 0;
+    if (si.signalSemaphoreInfoCount == 1 && !vk_mem_present_pending()) {
+        fence = begin_value();
+        vk_exec_sweep_pins();
+        signals[0] = si.pSignalSemaphoreInfos[0];
+        signals[1] = (VkSemaphoreSubmitInfo){.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+            .semaphore = c->timeline, .value = fence, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+        si.pSignalSemaphoreInfos = signals;
+        si.signalSemaphoreInfoCount = 2;
+    }
+    vk_queue_lock();
+    VkResult r = vkQueueSubmit2(c->gfx_queue, 1, &si, slot);
+    vk_queue_unlock();
+    *value = r == VK_SUCCESS ? fence : 0;
+    if (*value) publish_value(*value);
+    plat_mutex_unlock(&sub_lock);
+    return r;
+}
+
 uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     vk_sync_start();
     VkCtx *c = vk_ctx();
     plat_mutex_lock(&sub_lock);
-    vk_mem_dirty_submit();   // TOTK_TRACE=perf: what a mirror would upload before this submit
-    uint64_t fence = __atomic_load_n(&issued, __ATOMIC_ACQUIRE) + 1;
-    cur_fence = fence;
-    // Before the first object is resolved: what any thread destroys from here on waits for this value (vk_memory.c
-    // defer), since the recording may already name it.
-    vk_mem_note_fence(fence);
-    CmdSlot *s = take_slot(c, fence);
-    uint64_t t0 = perf_begin();
-    rec_begin(s->cb, fence, VK_CRUMB_SUBMIT, fence);   // begun by the recorder when it records the part
-    ts_begin(s->cb);
-    int recorded = vk_exec_record(s->cb, handles, n, fence);
-    s = &slots[cur_slot];   // the last part (vk_sync_split)
-    if (recorded) ts_end(s->cb, fence);
-    else ts_drop();
-    // The recorder is done with the part: the end-of-submission crumb, then the end, by the recorder when it records.
-    if (!rec_end_cb(s->cb, VK_CRUMB_SUBMIT_END, fence)) vkEndCommandBuffer(s->cb);
-    perf_replay(t0);
+    uint64_t fence = begin_value();
+    int recorded = 0;
+    if (n) {
+        CmdSlot *s = take_slot(c, fence);
+        uint64_t t0 = perf_begin();
+        rec_begin(s->cb, fence, VK_CRUMB_SUBMIT, fence);
+        ts_begin(s->cb);
+        recorded = vk_exec_record(s->cb, handles, n, fence);
+        s = &slots[cur_slot];   // the last part (vk_sync_split)
+        if (recorded) ts_end(s->cb, fence);
+        else ts_drop();
+        if (!rec_end_cb(s->cb, VK_CRUMB_SUBMIT_END, fence)) vkEndCommandBuffer(s->cb);
+        perf_replay(t0);
+    } else {
+        vk_exec_sweep_pins();   // no replay slot, but keep the normal lifetime boundary
+    }
     // After the recording: the uploads it asked for (and every earlier one) precede it in queue order.
     vk_upload_flush(0);
     VkCommandBuffer pro = prologue(c, fence, 0);
-    s = &slots[cur_slot];
+    CmdSlot *s = n ? &slots[cur_slot] : NULL;
     VkCommandBufferSubmitInfo cbi[2] = {{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = pro},
-                                        {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = s->cb}};
+                                        {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = recorded ? s->cb : VK_NULL_HANDLE}};
     VkSemaphoreSubmitInfo sig = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = c->timeline,
                                  .value = fence, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
@@ -484,11 +527,8 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
         vk_device_fault_report(r);
         rt_fatal("vk: vkQueueSubmit2 of value %llu failed (%d)", (unsigned long long)fence, (int)r);
     }
-    s->fence = recorded ? fence : 0;
-    plat_mutex_lock(&st_lock);
-    __atomic_store_n(&issued, fence, __ATOMIC_RELEASE);
-    plat_cond_broadcast(&cv_work);
-    plat_mutex_unlock(&st_lock);
+    if (s) s->fence = recorded ? fence : 0;
+    publish_value(fence);
     static unsigned subs;
     if (++subs % 4096 == 0) rec_stats_log();
     plat_mutex_unlock(&sub_lock);

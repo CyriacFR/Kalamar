@@ -2780,6 +2780,18 @@ VkResult vk_scratch_buffer(VkDeviceSize size, VkBuffer *buf, VmaAllocation *allo
 
 VkDeviceSize vk_upload_held(void) { return open_active ? open_b.held : 0; }
 
+// Called under the submission lock. An open batch can have work even with zero held bytes.
+int vk_mem_present_pending(void) {
+    plat_once(&cmd_once, cmd_init, NULL);
+    plat_rmutex_lock(&cmd_lock);
+    int upload = open_active;
+    plat_rmutex_unlock(&cmd_lock);
+    plat_mutex_lock(&shadow_lock);
+    int shadow = nstouch || ndq;
+    plat_mutex_unlock(&shadow_lock);
+    return upload || shadow || vk_mem_mirror_pending();
+}
+
 // Own memory of the game's textures (vk_texture.c create_tex): a pool of its own with blocks of TOTK_TEX_BLOCK_MIB
 // (default 64; 0 puts textures back in the default pools). In the default pools textures shared 256 MiB blocks with the
 // mirrors and other buffers, and a block went back to the driver only once all of them were gone: on the RX 9070,

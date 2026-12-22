@@ -590,8 +590,9 @@ void gfx_fit_rect(int cw, int ch, int dw, int dh, int out[4]) {
 
 // gen: a picture of frame generation (vk_framegen.c), not the game's own frame: FSR 4 / 3.1 is left out, as its history
 // expects one picture per game frame with that frame's depth and camera.
-static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4], int defer,
+static uint64_t present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4], int defer,
                           int gen) {
+    uint64_t value = 0;
     int general = layout == VK_IMAGE_LAYOUT_GENERAL;
     gfx_window_start();
     VkCtx *c = vk_ctx();
@@ -750,9 +751,12 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .waitSemaphoreInfoCount = 1, .pWaitSemaphoreInfos = &wait,
                         .commandBufferInfoCount = 1, .pCommandBufferInfos = &cbi, .signalSemaphoreInfoCount = 1,
                         .pSignalSemaphoreInfos = &sig};
-    vk_queue_lock();
-    r = vkQueueSubmit2(c->gfx_queue, 1, &si, g_fence[slot]);
-    vk_queue_unlock();
+    if (defer) r = vk_sync_blit(&si, g_fence[slot], &value);
+    else {
+        vk_queue_lock();
+        r = vkQueueSubmit2(c->gfx_queue, 1, &si, g_fence[slot]);
+        vk_queue_unlock();
+    }
     if (r == VK_SUCCESS) {
         g_flip_on = 1;
         g_flip_idx = idx;
@@ -772,14 +776,15 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
     }
 out:
     plat_rmutex_unlock(&g_pl);
+    return value;
 }
 
 void vk_present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {
     present_image(src, layout, fmt, w, h, crop, 0, 0);
 }
 
-void vk_present_blit(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {
-    present_image(src, layout, fmt, w, h, crop, 1, 0);
+uint64_t vk_present_blit(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {
+    return present_image(src, layout, fmt, w, h, crop, 1, 0);
 }
 
 void vk_present_generated(VkImage src, int w, int h) {
