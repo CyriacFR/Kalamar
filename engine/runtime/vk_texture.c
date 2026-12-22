@@ -475,14 +475,17 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     // GPU stay empty, the body mask among them, and the player's bare skin is not drawn.
     static int bv2d = -1;
     if (bv2d < 0) {
-        bv2d = rt_knob("BLOCK_VIEWS", vk_caps.amd_sc ? "0" : "1");
+        // llvmpipe (Mesa 26.0.8 and 26.3.1) can fault in its fragment shader on an 8-byte
+        // BC4 block viewed as RGBA16_UINT. Use the same stand-in and copy-back path (#29).
+        bv2d = rt_knob("BLOCK_VIEWS", (vk_caps.amd_sc || vk_caps.llvmpipe) ? "0" : "1");
         const char *set = cfg_get("TOTK_BLOCK_VIEWS");
         int forced = set && *set;
         if (bv2d)   // said on every GPU, so a log shows which way the driver check went
             rt_log("vk: 2D BC textures get block views (renderable; TOTK_BLOCK_VIEWS=1%s)", forced ? "" : " by default");
         else
             rt_log("vk: 2D BC textures have no block views%s: draws into them go through stand-ins (TOTK_BLOCK_VIEWS=1 "
-                   "gives them block views)", forced ? " (TOTK_BLOCK_VIEWS=0)" : " on AMD's Windows driver for RDNA 2 and older, whose "
+                   "gives them block views)", forced ? " (TOTK_BLOCK_VIEWS=0)" :
+                   vk_caps.llvmpipe ? " on llvmpipe" : " on AMD's Windows driver for RDNA 2 and older, whose "
                    "passes through block views write past the image's memory");
     }
     if (!ds && samples == 1 && f.vk == f.ideal && nvn_fmt_bpb(d->format, &bw, &bh) && bw == 4 && bh == 4 &&

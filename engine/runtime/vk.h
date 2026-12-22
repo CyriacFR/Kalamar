@@ -62,6 +62,7 @@ typedef struct {
     int amd_sc;                        // AMD's Windows driver branch for RDNA 1 and 2 ("AMD proprietary shader compiler")
     int amd_win;                       // AMD's Windows driver, any branch (VK_DRIVER_ID_AMD_PROPRIETARY on Windows)
     int mesa;                          // a Mesa driver the game runs on: RADV, ANV or NVK
+    int llvmpipe;                      // Mesa software rasterizer, separate from the hardware drivers above
     int intel_igpu_win;                // Intel's Windows driver on an integrated GPU (UHD, Iris Xe, Core Ultra graphics)
 } VkCaps;
 extern VkCaps vk_caps;

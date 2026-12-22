@@ -4,6 +4,12 @@ Kalamar's engine includes an x86-64 Linux backend using SDL3 and Vulkan. The mai
 wizard are still Windows-only. The Windows download does not install a native Linux game. The Linux runtime notes
 inherited from the engine's original project describe TotK tests; they are not Splatoon 3 gameplay certification.
 
+When Vulkan selects Mesa's llvmpipe software renderer, the engine draws into temporary uncompressed
+textures and copies the blocks back into 2D compressed textures. This avoids a fragment shader crash
+observed on Mesa 26.0.8 and 26.3.1 ([#29](https://github.com/CyriacFR/Kalamar/issues/29)).
+Leave `KLM_BLOCK_VIEWS` unset for automatic selection. Forcing it to `1` bypasses the workaround.
+Software rendering can still take minutes per frame during loading.
+
 The community [coffeecode3d Linux branch](https://github.com/coffeecode3d/Kalamar/tree/linux) has separate launcher,
 installer and AppImage work. See its [Linux guide](https://github.com/coffeecode3d/Kalamar/blob/linux/LINUX.md) for
 that branch's setup. Those changes are not merged into this repository. This guide does not verify its releases.
