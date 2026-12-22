@@ -10,6 +10,8 @@ observed on Mesa 26.0.8 and 26.3.1 ([#29](https://github.com/CyriacFR/Kalamar/is
 Leave `KLM_BLOCK_VIEWS` unset for automatic selection. Forcing it to `1` bypasses the workaround.
 Software rendering can still take minutes per frame during loading.
 
+See [memory-limited launches and software rendering](linux-memory.md) for constrained systems.
+
 The community [coffeecode3d Linux branch](https://github.com/coffeecode3d/Kalamar/tree/linux) has separate launcher,
 installer and AppImage work. See its [Linux guide](https://github.com/coffeecode3d/Kalamar/blob/linux/LINUX.md) for
 that branch's setup. Those changes are not merged into this repository. This guide does not verify its releases.
