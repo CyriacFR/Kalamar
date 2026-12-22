@@ -191,6 +191,39 @@ test("French words, and the preview's samples", () => {
   assert.equal(buildActivity(samples.room, { ...DEFAULT_PREFS, enabled: true, server: true }, EN, "Kalamar").details, "Private room · Open Ink");
 });
 
+test("a cooperative match (1.1.16) says it is one, with its crew: never teams, a ranking, a win or a loss", () => {
+  const coopRules = { format: "coop", teams: [3, 0], mode: "turf", stage: null, rated: false, ladder: null };
+  const crewQueues = { ...queues, crew: { rated: false, teams: null, crew: [2, 4] } };
+  const coopRoom = room({ options: { format: "coop", teams: [4, 0], mode: "turf", stage: null }, players: { min: 2, max: 4 },
+    members: [{ ...room().members[0] }, { ...room().members[1], team: "alpha" }] });
+  const cases = {
+    room: online({ room: coopRoom }),
+    queue: online({ ticket: { ...ticket(), queue_id: "crew" }, queues: crewQueues }),
+    match: online({ match: match("running", { user_id: "u_me", member_name: "Camille", team: "alpha", role: "join" }, { rules: coopRules }) }, { game: running("match") }),
+    result: online({ ended: match("completed", undefined, { rules: coopRules, ended_at: iso(NOW - 30), outcome: { counted: true, winner: null, record: null, coop: { cleared: true, players: [{ name: "Lou" }] } } }) }),
+  };
+  const two = (f, p) => { const a = act(f, p); return [a.details, a.state ?? null, a.party ?? null]; };
+  assert.deepEqual(two(cases.room), ["Private room", "Co-op", [2, 4]]);
+  assert.deepEqual(two(cases.queue), ["Looking for a match", "Co-op", null]);
+  assert.deepEqual(two(cases.match), ["In a match", "Crew of 3", null]);
+  assert.deepEqual(two(cases.result), ["Match over", "Crew of 3", null]);
+  assert.equal(act(cases.match, { mode_stage: true }).state, "Crew of 3 · Area Rush");
+  const voided = online({ ended: match("void", undefined, { rules: coopRules, ended_at: iso(NOW - 10), outcome: { counted: false } }) });
+  assert.equal(act(voided).state, "No result");
+  for (const [kind, f] of Object.entries(cases)) {
+    const s = situationOf(f);
+    assert.equal(s.kind, kind);
+    assert.ok(s.teams === null && s.ranking === null && s.outcome !== "win" && s.outcome !== "loss", `${kind}: ${JSON.stringify(s)}`);
+    for (const p of LEVELS) {
+      for (const tr of [EN, ECHO]) {
+        const out = JSON.stringify(buildActivity(s, p, tr, "Kalamar"));
+        for (const bad of PRIVATE) assert.ok(!out.includes(bad), `${kind}: "${bad}" in ${out}`);
+        assert.ok(!/Victory|Defeat|Ranked|v 0/.test(out), `${kind}: ${out}`);
+      }
+    }
+  }
+});
+
 test("every small picture the presence names is one of the launcher's drawings", () => {
   for (const k of Object.values(ICONS)) assert.ok(GLYPHS[k], k);
 });

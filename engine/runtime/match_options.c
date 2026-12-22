@@ -99,9 +99,11 @@ int list_match_options(void) {
     size_t got = sarc ? ZSTD_decompress(sarc, (size_t)raw, z, zn) : 0;
     free(z);
     Member rules = {"CommonMsg/VS/VSRuleName.msbt", NULL, 0}, stages = {"CommonMsg/VS/VSStageName.msbt", NULL, 0};
+    Member coop_stages = {"CommonMsg/Coop/CoopStageName.msbt", NULL, 0};
     if (sarc && !ZSTD_isError(got)) {
         restbl_sarc_each(sarc, got, find_member, &rules);
         restbl_sarc_each(sarc, got, find_member, &stages);
+        restbl_sarc_each(sarc, got, find_member, &coop_stages);
     } else {
         fprintf(stderr, "list-match-options: %s not readable; labels left out\n", rel);
     }
@@ -182,7 +184,33 @@ int list_match_options(void) {
                // is listed. gear-abilities: a save profile's gear_abilities and chunks are applied; main-abilities:
                // its main_abilities are (save-profile.md).
                " \"capabilities\": [\"gear-abilities\", \"main-abilities\"],\n"
-               " \"result\": {\"version\": 2, \"outcomes\": [\"completed\", \"aborted\", \"spectated\"], \"seat\": true}\n}\n");
+               " \"result\": {\"version\": 2, \"outcomes\": [\"completed\", \"aborted\", \"spectated\"], \"seat\": true},\n");
+    // Salmon Run (docs/auto-match.md "Salmon Run"): mode=salmon, the local lobby's other private room. supported: this
+    // build's row has its offsets (splat3_addr.c; the mode is refused with bad-settings otherwise). The stages are the
+    // rows of RSDB/CoopSceneInfo; the room's own selectors decide which of them, and which hazard levels, a room offers
+    // (the host's status "stages" and "hazard_levels": measured on 12.0.1, 7 stages and 5 to 200 percent in steps of 5).
+    const Splat3Addr *sa = splat3_addr();
+    fprintf(f, " \"salmon\": {\"key\": \"%s\", \"supported\": %s, \"players_min\": 2, \"players_max\": 4, "
+               "\"verified_players_max\": 2, \"teams\": false, \"spectators\": false, \"stage_random\": true,\n"
+               "  \"hazard\": {\"key\": \"hazard\", \"unit\": \"percent\", \"min\": 5, \"max\": 200, \"step\": 5, "
+               "\"default\": \"room\", \"checked\": \"room\"},\n"
+               "  \"rounds\": true, \"result\": {\"version\": 2, \"mode\": \"salmon\", \"outcomes\": [\"cleared\", "
+               "\"failed\", \"aborted\"]},\n  \"stages\": [",
+            JE(SALMON_MODE_KEY), sa && sa->coop_room_ui && sa->coop_record ? "true" : "false");
+    RsdbTable *ct = rsdb_open("CoopSceneInfo");
+    for (uint32_t r = 0, shown = 0; ct && r < rsdb_rows(ct); r++) {
+        const char *scene = rsdb_str(ct, r, "__RowId");
+        char label[160] = "";
+        if (strncmp(scene, "Cop_", 4)) continue;
+        if (coop_stages.p) msbt_text(coop_stages.p, coop_stages.n, scene + 4, label, sizeof label);
+        fprintf(f, "%s\n   {\"stage\": %lld, \"scene\": \"", shown++ ? "," : "", (long long)rsdb_int(ct, r, "Id", -1));
+        jstr(f, scene);
+        fprintf(f, "\", \"label\": \"");
+        jstr(f, label);
+        fprintf(f, "\"}");
+    }
+    fprintf(f, "\n  ]}\n}\n");
+    rsdb_close(ct);
     rsdb_close(t);
     free(sarc);
     return t && nnames > nmodes ? 0 : 1;

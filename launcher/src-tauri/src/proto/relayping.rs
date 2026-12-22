@@ -417,8 +417,9 @@ pub struct RelayJob {
     /// The highest `meta.changed` revision acted on.
     revision: Mutex<Option<u64>>,
     outcome: Mutex<HashMap<Key, Outcome>>,
-    /// What the last `PUT /v1/me/game` declared of the relays; also makes the PUTs go one at a time.
-    declared: tokio::sync::Mutex<Option<Option<Rtt>>>,
+    /// What the last `PUT /v1/me/game` declared of the relays, and whether the server played cooperative matches then
+    /// (1.1.16: an operator's reload can start or stop them); also makes the PUTs go one at a time.
+    declared: tokio::sync::Mutex<Option<(Option<Rtt>, bool)>>,
 }
 
 impl RelayJob {
@@ -711,20 +712,22 @@ impl RelayJob {
     pub async fn declare(&self) -> Result<(), super::http::CallError> {
         let mut last = self.declared.lock().await;
         let rtt = self.known();
+        let coop = super::server_coop(&self.client);
         super::declare_game(&self.client, self.host.clone(), rtt.clone()).await?;
-        *last = Some(rtt);
+        *last = Some((rtt, coop));
         Ok(())
     }
 
-    /// The same, only when the relays' values differ from the last declaration.
+    /// The same, only when the relays' values differ from the last declaration, or the server started or stopped
+    /// playing cooperative matches (1.1.16: what the declaration says of them follows the server's meta).
     async fn declare_if_changed(&self) {
         let mut last = self.declared.lock().await;
-        let rtt = self.known();
-        if last.as_ref() == Some(&rtt) {
+        let now = (self.known(), super::server_coop(&self.client));
+        if last.as_ref() == Some(&now) {
             return;
         }
-        if super::declare_game(&self.client, self.host.clone(), rtt.clone()).await.is_ok() {
-            *last = Some(rtt);
+        if super::declare_game(&self.client, self.host.clone(), now.0.clone()).await.is_ok() {
+            *last = Some(now);
         }
     }
 }

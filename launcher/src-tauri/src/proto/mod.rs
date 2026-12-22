@@ -58,6 +58,11 @@ pub const DRAFT_VERSION: u32 = 1;
 /// The version of the spectator seat (`spectators.md`, 1.1.7) this launcher runs, declared as `launcher.spectate` in
 /// `PUT /v1/me/game` when the engine has places for spectators.
 pub const SPECTATE_VERSION: u32 = 1;
+/// The version of the cooperative match (`api.md`, "Cooperative matches", 1.1.16) this launcher runs, declared as
+/// `launcher.coop` in `PUT /v1/me/game` when the engine drives one and the server plays them (`engine::game_body`).
+pub const COOP_VERSION: u32 = 1;
+/// 1.1.16: the area of a server that plays cooperative matches.
+pub const COOP_AREA: &str = "coop";
 
 use client::Client;
 use events::{Handler, Stream, StreamInfo};
@@ -187,11 +192,17 @@ pub async fn declare_game(client: &Client, host: Arc<dyn GameHost>, relay_rtt: O
     let build = host.build_id();
     let h = host.clone();
     let info = tokio::task::spawn_blocking(move || h.engine()).await.ok().flatten();
-    let mut body = engine::game_body(&build, info.as_ref(), host.declare_rounds());
+    // 1.1.16: the cooperative match is declared only to a server that plays them (its meta, as last read).
+    let mut body = engine::game_body(&build, info.as_ref(), host.declare_rounds(), server_coop(client));
     if let Some(rtt) = relay_rtt {
         body["launcher"]["relay_rtt_ms"] = json!(rtt);
     }
     client.put_game(body).await
+}
+
+/// 1.1.16: the server plays cooperative matches (the area `coop` of its last meta).
+pub fn server_coop(client: &Client) -> bool {
+    client.features().iter().any(|f| f == COOP_AREA)
 }
 
 struct RunnerTo {

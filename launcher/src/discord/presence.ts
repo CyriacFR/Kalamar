@@ -40,14 +40,17 @@ export interface Situation {
   /** The community server's name as saved on this PC; never its address. */
   server: string | null;
   outcome: "win" | "loss" | "void" | null;
+  /** Protocol 1.1.16: a cooperative match (one crew against the game): no teams, no win or loss, and its crew's size
+   *  when known. Absent: a match of two teams. */
+  coop?: { crew: number | null };
 }
 
 /** The live state of the community server in use, as `community/store.ts` keeps it. */
 export interface LiveFacts {
   me: string | null;
   room: J; ticket: J; party: J; match: J; ended: J;
-  /** What the Queues tab learnt of each queue (rated, team sizes). */
-  queues: Record<string, { rated: boolean; teams: [number, number] | null }>;
+  /** What the Queues tab learnt of each queue (rated, team sizes; a cooperative queue's crew, 1.1.16). */
+  queues: Record<string, { rated: boolean; teams: [number, number] | null; crew?: [number, number] | null }>;
 }
 
 export interface Facts {
@@ -91,6 +94,14 @@ function group(n: number | null, max: number | null): [number, number] | null {
 
 const isSpectator = (m: J): boolean => m?.you?.team === "spectator" || m?.you?.seat === "spectator";
 
+/** 1.1.16: a cooperative match's rules (or a room's options): its crew, from `teams` `[n, 0]`; `null` for anything else. */
+function coopOf(rules: J): Situation["coop"] | null {
+  if (rules?.format !== "coop") return null;
+  const t = rules?.teams;
+  const n = Array.isArray(t) && t.length === 2 && t[1] === 0 ? count(t[0], 8) : null;
+  return { crew: n && n >= 1 ? n : null };
+}
+
 function rankingOf(m: J): Situation["ranking"] {
   if (m?.origin?.kind === "room") return "room";
   if (m?.rules?.rated === true) return "rated";
@@ -112,7 +123,8 @@ export function situationOf(f: Facts): Situation {
   const m = L?.match;
   if (L && m && typeof m === "object" && !ENDED.includes(m.state) && m.you) {
     const rules = m.rules ?? {};
-    const common = { ranking: rankingOf(m), teams: teamsOf(rules.teams), server: f.server, ...named(rules.mode, rules.stage) };
+    const coop = coopOf(rules);
+    const common = { ranking: coop ? null : rankingOf(m), teams: coop ? null : teamsOf(rules.teams), server: f.server, ...named(rules.mode, rules.stage), ...(coop ? { coop } : {}) };
     if (m.state === "pending_accept") return out("found", { ...common, stage: null, since: secs(L.ticket?.created_at) ?? secs(m.created_at) });
     if (m.state === "drafting") return out(isSpectator(m) ? "watch" : "draft", { ...common, stage: null, since: secs(m.created_at) });
     const since = running && f.game.mode === "match" && gameSince ? gameSince : secs(m.created_at);
@@ -130,10 +142,12 @@ export function situationOf(f: Facts): Situation {
     if (e && typeof e === "object" && e.you && endedAt !== null && f.now - endedAt >= 0 && f.now - endedAt < RESULT_S) {
       const o = e.outcome;
       const mine = e.you?.team;
+      // 1.1.16: a cooperative match is never won or lost: "no result" when void, else nothing but that it was one.
+      const coop = coopOf(e.rules);
       const outcome: Situation["outcome"] = isSpectator(e)
         ? null
-        : e.state !== "completed" || !o?.counted ? "void" : (o.winner === "alpha" || o.winner === "bravo") && (mine === "alpha" || mine === "bravo") ? (o.winner === mine ? "win" : "loss") : null;
-      return out("result", { ranking: rankingOf(e), teams: teamsOf(e.rules?.teams), server: f.server, outcome, ...named(e.rules?.mode, e.rules?.stage) });
+        : e.state !== "completed" || !o?.counted ? "void" : !coop && (o.winner === "alpha" || o.winner === "bravo") && (mine === "alpha" || mine === "bravo") ? (o.winner === mine ? "win" : "loss") : null;
+      return out("result", { ranking: coop ? null : rankingOf(e), teams: coop ? null : teamsOf(e.rules?.teams), server: f.server, outcome, ...named(e.rules?.mode, e.rules?.stage), ...(coop ? { coop } : {}) });
     }
   }
   // A private match by code (no community match behind it).
@@ -147,19 +161,25 @@ export function situationOf(f: Facts): Situation {
     const t = L.ticket;
     if (t && typeof t === "object" && (t.state === "searching" || t.state === "match_found")) {
       const q = typeof t.queue_id === "string" ? L.queues[t.queue_id] : undefined;
+      // 1.1.16: a cooperative queue: a crew, never ranked.
+      const coop = q?.crew ? { crew: null } : null;
       return out(t.state === "match_found" ? "found" : "queue", {
-        since: secs(t.created_at), ranking: q ? (q.rated ? "rated" : "unrated") : null, teams: q?.teams ?? null, party: partyOf(), server: f.server,
+        since: secs(t.created_at), ranking: q && !coop ? (q.rated ? "rated" : "unrated") : null, teams: coop ? null : q?.teams ?? null, party: partyOf(), server: f.server,
+        ...(coop ? { coop } : {}),
       });
     }
     const r = L.room;
     if (r && typeof r === "object" && r.state !== "closed") {
       const members: J[] = Array.isArray(r.members) ? r.members : [];
-      const teams = teamsOf(r.options?.teams);
+      // 1.1.16: a cooperative room: its crew so far, out of its most players.
+      const coop = coopOf(r.options);
+      const teams = coop ? null : teamsOf(r.options?.teams);
       const players = members.filter((x: J) => x?.team !== "spectator").length;
+      const crewMax = coop ? count(r.players?.max, 8) ?? coop.crew : null;
       const mine = members.find((x: J) => x?.user?.id === L.me);
       return out("room", {
-        since: secs(mine?.joined_at) ?? secs(r.created_at) ?? f.onlineSince, teams, party: teams ? group(players, teams[0] + teams[1]) : null,
-        server: f.server, ...named(r.options?.mode, r.options?.stage),
+        since: secs(mine?.joined_at) ?? secs(r.created_at) ?? f.onlineSince, teams, party: teams ? group(players, teams[0] + teams[1]) : crewMax ? group(players, crewMax) : null,
+        server: f.server, ...named(r.options?.mode, r.options?.stage), ...(coop ? { coop: { crew: null } } : {}),
       });
     }
     return out("online", { since: f.onlineSince, party: partyOf(), server: f.server });
@@ -206,6 +226,8 @@ export function buildActivity(s: Situation, p: Prefs, tr: Tr, brand: string): Ac
   const word = tr(DETAILS[s.kind]);
   const vs = s.teams ? tr("dc.vs", { a: s.teams[0], b: s.teams[1] }) : null;
   const ranking = s.ranking ? tr(`dc.s.${s.ranking}`) : null;
+  // 1.1.16: a cooperative match says so, with its crew when known: never teams, a ranking, a win or a loss.
+  const coop = s.coop ? (s.coop.crew ? tr("dc.s.crew", { n: s.coop.crew }) : tr("dc.s.coop")) : null;
   let state: (string | null)[] = [];
   switch (s.kind) {
     case "locker": state = [tr("dc.s.locker")]; break;
@@ -214,9 +236,9 @@ export function buildActivity(s: Situation, p: Prefs, tr: Tr, brand: string): Ac
     case "lan": state = [tr("dc.s.lan")]; break;
     case "private": state = [tr("dc.s.private")]; break;
     case "online": state = [s.party ? tr("dc.s.party") : null]; break;
-    case "room": state = [vs]; break;
-    case "queue": case "found": case "draft": case "match": case "watch": state = [ranking, vs]; break;
-    case "result": state = [s.outcome ? tr(`dc.s.${s.outcome}`) : null]; break;
+    case "room": state = [coop ?? vs]; break;
+    case "queue": case "found": case "draft": case "match": case "watch": state = coop ? [coop] : [ranking, vs]; break;
+    case "result": state = [s.outcome ? tr(`dc.s.${s.outcome}`) : coop]; break;
     default: break;
   }
   if (p.mode_stage && WITH_MODE.includes(s.kind)) state.push(s.mode, s.stage);

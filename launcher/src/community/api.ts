@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { GameCheck, GameProgress } from "./waiting";
+import type { SalmonCaps } from "../match/salmon";
 import { cleanText } from "./cleanText";
 
 /** Localised text of the protocol: language tag -> string. */
@@ -115,7 +116,8 @@ export const proto = {
   setBackground: (server: string, on: boolean) => call<void>("proto_set_background", { server, on }),
   /** Is the installed game recent enough for the automatic match, and is it the embedded runtime's build? */
   gameCheck: () => call<GameCheck>("proto_game_check"),
-  engine: () => call<{ listed: boolean; note: string | null; caps: J; names?: { stages?: Record<string, string>; modes?: Record<string, string> } }>("proto_engine"),
+  /** `salmon`: Salmon Run for the private match (`engine::salmon_caps`), never part of what a server is told. */
+  engine: () => call<{ listed: boolean; note: string | null; caps: J; names?: { stages?: Record<string, string>; modes?: Record<string, string> }; salmon?: SalmonCaps }>("proto_engine"),
 };
 
 export interface Push { server: string; [k: string]: J }

@@ -11,6 +11,7 @@ import { Modal } from "../ui";
 import { eraseAccount, exportData, has, logout, myId, req, setLive, useLive } from "./store";
 import { duration, leftForfeit, useC, type CKey } from "./texts";
 import { ErrorLine, Tier, fmtDay, signed, useAction, useLeft, useModeName } from "./ui";
+import { historyCoop, isCoop } from "./coop";
 
 function RatingView({ r }: { r: J }) {
   const { c, L } = useC();
@@ -166,6 +167,20 @@ export function Stats() {
     loadHist();
   }, [live.rev.stats, me]); // eslint-disable-line react-hooks/exhaustive-deps
   const res = (r: string) => (r === "win" ? c("s.win") : r === "loss" ? c("s.loss") : c("s.void"));
+  // 1.1.16: the reference server's group of cooperative matches (`coop`: matches, cleared), in the player's language;
+  // any other group and field as the server names it.
+  const groupLabel = (g: J) => (g?.key === "coop" ? c("s.coop.title") : L(g?.label) || g?.key);
+  const fieldLabel = (g: J, f: J) => (g?.key === "coop" && (f?.key === "matches" || f?.key === "cleared") ? c(`s.coop.${f.key}` as CKey) : L(f?.label) || f?.key);
+  // A cooperative match's line: cleared or not and the waves reached (no win or loss: one crew against the game), and
+  // the player's eggs.
+  const coopCells = (m: J) => {
+    const k = historyCoop(m);
+    if (!k) return null;
+    return {
+      result: <>{k.cleared ? c("s.coop.line.cleared") : c("s.coop.line.failed")}{k.waves !== null && <span className="small muted"> · {c("s.coop.waves", { n: k.waves })}</span>}</>,
+      line: k.golden !== null ? c("s.coop.eggs", { g: k.golden, p: k.power ?? 0 }) : "",
+    };
+  };
   // 1.1.11: a match won or lost because a player left it in play: the result, and why on a second line.
   const forfeitCell = (m: J) => {
     if (m.result !== "win" && m.result !== "loss") return null;
@@ -183,8 +198,8 @@ export function Stats() {
       {stats && (stats.groups ?? []).length === 0 && <p className="muted">{c("s.none")}</p>}
       {(stats?.groups ?? []).map((g: J) => (
         <article key={g.key} className="card">
-          <h3>{L(g.label) || g.key}</h3>
-          <dl className="cm-fields">{(g.fields ?? []).map((f: J) => <div key={f.key}><dt>{L(f.label) || f.key}</dt><dd>{typeof f.value === "object" ? "" : String(f.value)}</dd></div>)}</dl>
+          <h3>{groupLabel(g)}</h3>
+          <dl className="cm-fields">{(g.fields ?? []).map((f: J) => <div key={f.key}><dt>{fieldLabel(g, f)}</dt><dd>{typeof f.value === "object" ? "" : String(f.value)}</dd></div>)}</dl>
         </article>
       ))}
       </div>
@@ -193,15 +208,22 @@ export function Stats() {
       {hist.length === 0 ? <p className="muted">{c("s.history.none")}</p> : (
         <table className="cm-table">
           <tbody>
-            {hist.map((m: J) => (
-              <tr key={m.match_id}>
-                <td className="small muted">{fmtDay(m.ended_at, lang)}</td>
-                <td>{modeName(m.rules?.mode, live.overview?.meta)}{m.rules?.rated ? ` · ${c("q.rated")}` : ""}</td>
-                <td className={m.result === "win" ? "ok-text" : m.result === "loss" ? "bad-text" : "muted"}>{forfeitCell(m) ?? res(m.result)}</td>
-                <td className="small">{m.stats ? `${m.stats.paint ?? 0}p · ${m.stats.kills ?? 0}/${m.stats.deaths ?? 0}` : ""}</td>
-                <td className="small">{typeof m.rating_delta === "number" ? signed(m.rating_delta) : ""}</td>
-              </tr>
-            ))}
+            {hist.map((m: J) => {
+              const k = isCoop(m.rules) ? coopCells(m) : null;
+              return (
+                <tr key={m.match_id}>
+                  <td className="small muted">{fmtDay(m.ended_at, lang)}</td>
+                  <td>{modeName(m.rules?.mode, live.overview?.meta)}{isCoop(m.rules) ? ` · ${c("m.coop")}` : m.rules?.rated ? ` · ${c("q.rated")}` : ""}</td>
+                  {k ? (
+                    <td>{k.result}</td>
+                  ) : (
+                    <td className={m.result === "win" ? "ok-text" : m.result === "loss" ? "bad-text" : "muted"}>{forfeitCell(m) ?? res(m.result)}</td>
+                  )}
+                  <td className="small">{k ? k.line : m.stats ? `${m.stats.paint ?? 0}p · ${m.stats.kills ?? 0}/${m.stats.deaths ?? 0}` : ""}</td>
+                  <td className="small">{typeof m.rating_delta === "number" ? signed(m.rating_delta) : ""}</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       )}

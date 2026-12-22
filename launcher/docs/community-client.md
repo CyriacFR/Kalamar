@@ -192,6 +192,70 @@ the server's data as given, so a server can invent its own tournaments, leagues,
   match" (team matches: a player of the other team, of your team); the server's summary is not repeated
   (`texts.ts`, `leftForfeit`). The launcher asks for no confirmation: the game's *Leave match* has its own. Browser
   preview: `&match=forfeit&fft=won|lost|team|mate` (with `&section=stats`: the history).
+- **Cooperative matches (1.1.16).** A server that lists the area `coop` plays matches of one team of 2 to 4 against the
+  game (the server's `docs/protocol/api.md`, "Cooperative matches"); this launcher plays them as a Salmon Run shift (the
+  private match's, below), and only with a game whose engine drives one (`proto::engine::runs_salmon`, the same test as
+  the private match's: its list's `salmon.supported`, with results of version 2).
+  - *Declaration.* To such a server only, `PUT /v1/me/game` adds `"launcher": {"coop": [1]}` and the mode `salmon` to
+    `modes` (a server checks every match's mode against them); the stages, `max_players` and the engine's rule keys stay
+    those of the matches of two teams (`engine::game_body`, `Caps::coop`). Salmon Run's stages are not declared: a room
+    offers only some of the stages the engine lists, so this launcher's cooperative matches play on the game's draw. As
+    the server documents it, a declared `stages` list without the cooperative stages makes a player eligible for every
+    cooperative queue entry and room whose stage is unset, and refused the others: a room with a chosen stage does not
+    start (every member named with `stage:<id>`), a queue entry with a stage is not one its requirement `game-contract`
+    counts (checked on loopback, below). When an operator's reload starts or stops
+    them (`meta.changed`), the declaration is sent again (`relayping::RelayJob`). A server that does not list `coop` (1.1.15
+    and older among them) gets exactly the declaration of earlier launchers: an older server ignores `launcher.coop`
+    but would take `salmon` for a mode of two teams.
+  - *The match* (`contract::plan`): `rules.format` `coop` with the mode `salmon`, contract 2, 2 to 4 players (the
+    engine's limits), `rules.teams` `[n, 0]`, every player in `alpha`, no stands and no loadout (the game hands out a
+    shift's weapons; a match that imposes one is refused with `launcher-loadout-unavailable`), no rounds in one game
+    session; `game.rules` goes to the host and to every guest verbatim (`mode=salmon,players=<n>[,stage=...][,hazard=...]`,
+    no `teams=`). A cooperative match the engine cannot run is refused with `launcher-incompatible`, and so is a
+    `rules.format` this launcher does not know, and `salmon` in a match without `rules.format: "coop"`. The window to
+    change weapon before the launch is not opened for it, and a shift host's room list is not kept as the battles'.
+    Statuses and the result file go to the server as for any match.
+  - *The page.* Queues: a cooperative queue shows its crew ("2–4 players"), its difficulty level and no ranking; its
+    requirement `coop` reads "A launcher that runs cooperative matches" (unmet with a game that cannot run one: "A game
+    that runs cooperative matches: update it from Play"); a queue of a `format` this launcher does not
+    know is not offered. Rooms: with `rooms.coop`, a second card creates a cooperative room from its own form
+    (`options.format: "coop"`; the difficulty is a choice among the server's levels, or the game's own), or asks for a
+    game update when the engine cannot run one; the room shows one crew, no team change and no stands, and starts with
+    `players.min` to `players.max` players, all ready. The match card, its screen and the found match show the crew
+    instead of `a v b` and no ranking; the outcome is the record the server agreed on (`outcome.coop`) on the private
+    match's shift board (`match/ShiftBoard.tsx`, read by `salmon.ts`'s `shiftFromRecord`): cleared or not, each wave's
+    quota and golden eggs delivered (and the wave the crew went down in, from each wave's `result_code`, which the
+    server keeps and compares exactly), each player's golden eggs, power eggs, "defeated", rescues made and times
+    rescued (`golden_eggs`, `golden_egg_assists`, `power_eggs`, `defeated`, `rescued_num`, `rescuee_num`; the server's
+    other counters and the identifiers `special` and the lists are not shown), and, as on a private shift's screen,
+    "A player's game left during the shift" when the record's `members_at_end` is below its `members_at_start`. The
+    result file still goes to the server as the game wrote it: nothing of the launcher decides what the server
+    compares. No winner, loser or rating anywhere. The history says cleared or not, the waves reached and the player's
+    eggs; the statistics' group `coop` is named in the player's language. The Discord presence says "Co-op" or "Crew
+    of 3", never a team size, a ranking, a victory or a defeat. Logic: `community/coop.ts` (`npm run test:ui`).
+    Browser preview: `&coop=1` (with `&salmon=0`: a game that cannot run them), `&room=coop`, `&match=coop`,
+    `&match=coopdone` (with `&section=stats`: the history and the statistics).
+  - *A refused room start.* Since 1.1.16 the server names, in `incompatible_game`'s `details.players`, every member who
+    cannot play a room (of two teams or cooperative) with everything it lacks; the page says it player by player, by
+    the names it knows (the room's members, the match's, the party's), the modes and stages by their names
+    (`texts.ts`, `incompatibleText`; `community/missing.ts`). A player who lacks only the room's stage (`stage:<id>`,
+    `rule_key:stage`) is told to leave the stage to the game, not to update. `launcher:coop` reads "cooperative
+    matches (the launcher or the game)", 1.1.15's `game_version:<v>` the server's game version. Browser preview:
+    `&room=host&startfail=incompatible`.
+  - *Checked on loopback* against the reference server 1.1.16 (its `[rooms.coop]` with a stage offered, and a
+    cooperative queue with the mode `salmon`): `proto::live_tests::a_cooperative_room_plays_one_shift_to_the_end`
+    (the room's stage refused naming both members, then the shift on the game's draw), `a_cooperative_queue_forms_a_crew`
+    (eligible with no stage in the pool) and `a_refused_room_start_names_who_lacks_what` (a room of two teams, a member
+    without its mode): two launchers with a simulated game, the result files of a real two-player shift given by
+    `KALAMAR_TEST_COOP_SAMPLES=<host file>;<guest file>`, else made-up ones of the same shape; `KALAMAR_TEST_EVIDENCE`
+    keeps what the server answered. With the real game, through a developer's harness kept out of the repository (like
+    the private match's end-to-end run: a test binary that builds a windowless Tauri app needs the common-controls
+    manifest embedded, so it cannot live among the unit tests): two launchers in two processes, each with its own data
+    folder and game root and the launcher's own game host, the reference server 1.1.16 and its embedded relay on
+    loopback, both games hidden, a shift of two at difficulty 100 on the game's draw from a cooperative room, and one
+    from the cooperative queue (the server chose the host). From the start to the decision took about 95 s each (nobody
+    played: the crew went down in wave 1); both reports agreed, with the game's result codes, and the history and
+    statistics followed. Three and four players were not run.
 - **Tests.** `cargo test` runs the unit tests. With the reference server running locally
   (`kalamar-relay --bind 127.0.0.1`, `kalamar-service --config deploy/kalamar.local.toml serve`),
   `set KALAMAR_TEST_HOST=127.0.0.1:8080` then `cargo test --lib proto::live_tests -- --ignored --test-threads=1`
@@ -226,3 +290,22 @@ code, check the summary, Join. The game is started with the variables of `automa
 `match-vars.json` in the data directory); the "Connecting" screen follows the status file (`KLM_MATCH_STATUS`) or,
 without it, the `automatch:` lines of the run log; at the end the result JSON gives the result screen. "Play again"
 raises the round (same room base, id `<room>-<round>`), which every member can compute. The relay is the one of the server in use.
+
+**Salmon Run** (the engine's `mode=salmon`, `engine/docs/auto-match.md` "Salmon Run"): offered next to the five modes
+only when the installed engine's `--list-match-options` has a `salmon` member with `supported` true (an older engine
+lists none, and a game build whose offsets the engine lacks says `false`); a guest whose engine cannot run it sees
+the code's summary and an "update the game" notice instead of Join. A shift has 2 to 4 players, one crew (no teams)
+and a hazard level, chosen among the engine's levels (10 percent unless the host picks another: a new room's own);
+the stage is always the game's random draw, since a room offers only some of the stages the engine lists. Its codes
+are formats 5 and 6 (`KLM5-`, `KLM6-` for a named relay: format 3's and 4's fields with players and the hazard level
+in two bytes), so a launcher that does not know them (0.4.0 and older) answers "another version of the launcher"; the
+private battles' codes are unchanged. The host and every guest get the same rules,
+`mode=salmon,players=<n>,stage=random,hazard=<percent>`, and the result screen shows the shift's outcome (cleared or failed), each wave's
+quota and golden eggs delivered, and each player's golden eggs, power eggs, the game's "defeated" count, the rescues
+made (`rescued_num`) and the times rescued (`rescuee_num`). The launcher's screen comes as soon as the result file is
+written; the game hides its window during its own result board and closes (`SPLAT3_MATCH_EXIT`), so its "again?"
+question never reaches the player, and "Play again" is the launcher's next round (a new game). A community server
+hears of the mode only as its cooperative match (protocol 1.1.16, above): to a server that lists the area `coop`,
+`salmon` joins `modes` with `launcher.coop`; to any other, the `modes` and `engine.rule_keys` of `PUT /v1/me/game` stay
+the private battles', and a server's match in Salmon Run that is not a cooperative one is refused (`contract::plan`).
+The engine's list is relayed as it is in `options`, its `salmon` member included.

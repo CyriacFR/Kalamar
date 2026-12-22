@@ -9,7 +9,8 @@ import { IconClose } from "../icons";
 import type { MatchRole } from "../api";
 import type { J, RunnerStatus } from "./api";
 import { myId, useLive } from "./store";
-import { RankBadge, stageFallback, useModeName, vs } from "./ui";
+import { RankBadge, formatOf, stageFallback, useModeName } from "./ui";
+import { isCoop } from "./coop";
 import { StageTag, useStageInfo } from "../stages";
 import { PlayerCards, Ring, StageShell, clock, type StagePlayer, type StageStep } from "../match/StageLayout";
 import { useC, type CKey } from "./texts";
@@ -167,7 +168,7 @@ export function MatchScreen({ r, match, onReduce }: { r: RunnerStatus; match: J;
       name: String(p.member_name ?? p.user?.display_name ?? "?").slice(0, 32),
       me: p.user?.id === me,
       team,
-      teamLabel: team ? c(team === "alpha" ? "room.alpha" : "room.bravo") : null,
+      teamLabel: team ? c(isCoop(match?.rules) ? "room.crew" : team === "alpha" ? "room.alpha" : "room.bravo") : null,
       step: ps ? gameState(ps) : p.launched ? c("m.launched") : "…",
       progress: Math.max(0, pi),
       total: stepsFor(roleOf(p.role)).length,
@@ -196,11 +197,13 @@ export function MatchScreen({ r, match, onReduce }: { r: RunnerStatus; match: J;
   const stageId = typeof rules.stage === "string" ? rules.stage : null;
   const stage = <StageTag id={stageId} fallback={stageId ? stageFallback(L, stageId, live.overview?.meta) : c("field.null")} className="st-stage" />;
   const art = stageId && !stopped ? stageOf(stageId).picture : null;
+  // 1.1.16: a cooperative match is one crew, never rated: its format is the crew, and nothing is said of a rating.
+  const coop = isCoop(rules);
   const recap = [
-    { label: c("m.recap.format"), value: vs(c, rules.teams) || "—" },
+    { label: c("m.recap.format"), value: formatOf(c, match) || "—" },
     { label: c("m.recap.mode"), value: modeName(rules.mode, live.overview?.meta) || "—" },
     { label: c("m.recap.stage"), value: stage },
-    { label: c("m.recap.rated"), value: rules.rated ? c("q.rated") : c("q.unrated") },
+    ...(coop ? [] : [{ label: c("m.recap.rated"), value: rules.rated ? c("q.rated") : c("q.unrated") }]),
     { label: c("m.recap.server"), value: live.overview?.server.name ?? "—" },
     ...(watching ? [{ label: c("st.screen.seat"), value: c("st.title") }] : []),
     ...(advanced ? [{ label: "match", value: <span className="mono">{String(match?.id ?? "-")}</span> }] : []),

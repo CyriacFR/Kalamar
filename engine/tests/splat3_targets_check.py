@@ -6,8 +6,10 @@ For every Splatoon 3 target of recomp/targets.py: runtime/splat3_addr.c has its 
 target), with a RomFS tag and every offset the start scene and the automatic match read without a fallback; its patch
 table parses (recomp/patches.py); each call of a host function a site's replacement makes lands on one 4 KiB patch page,
 at an offset the runtime registers a host function for (RT_PATCH_PAGE + x in runtime/*.c); a table with the
-mouse_native or input_first set has the row's offsets those sets' host functions use; and the targets that share a
-patch set have it with the same switch, the same number of sites and the same original words, site by site.
+mouse_native or input_first set has the row's offsets those sets' host functions use; a row has every offset Salmon
+Run needs (mode=salmon of the automatic match) or none of its own, so that the mode is either driven or refused; and the
+targets that share a patch set have it with the same switch, the same number of sites and the same original words,
+site by site.
 """
 import re
 import sys
@@ -25,6 +27,10 @@ REQUIRED = ('boot_choice', 'request_scene', 'boot_plaza_call', 'boot_playermake_
             'net_versus_in', 'net_common_out', 'net_common_in', 'net_common_in_b', 'rule_names', 'plaza_state',
             'lobby_state', 'lobby_abandoned', 'save_rule', 'rec_my_index', 'person_size', 'person_result',
             'person_index')
+# Salmon Run (auto_match.c coop_ported): a row's own offsets for it, and the lobby's it also reads
+SALMON = ('coop_room_ui', 'coop_screen', 'coop_countdown', 'net_coop_out', 'coop_record', 'coop_my_index',
+          'coop_person_size', 'coop_person_result', 'coop_person_gone', 'coop_result_names')
+SALMON_ALSO = ('lobby_update', 'lobby_menu')
 # The row's offsets a patch set's host functions use (runtime/mouse_native.c setup, runtime/input_first.c gyro_entry)
 BY_SET = {'mouse_native': ('gyro_tuning', 'gyro_attitude_load', 'pitch_curve', 'camera_pose'),
           'input_first': ('gyro_processor',)}
@@ -48,6 +54,26 @@ def host_offsets():
     return found
 
 
+def salmon_problems(name, row):
+    """A row with some of Salmon Run's offsets and not all of them, or without the lobby's: the mode would be taken
+    for ported and read a structure at offset 0."""
+    have = [f for f in SALMON if int(row.get(f, '0'), 0)]
+    if not have:
+        return []
+    missing = [f for f in SALMON + SALMON_ALSO if int(row.get(f, '0'), 0) == 0]
+    return [f'{name}: the row has {have[0]} and no {f}' for f in missing]
+
+
+def selftest():
+    full = {f: '0x10' for f in SALMON + SALMON_ALSO}
+    assert salmon_problems('t', {}) == [] and salmon_problems('t', {'lobby_menu': '0x10'}) == []
+    assert salmon_problems('t', full) == []
+    for f in SALMON + SALMON_ALSO:
+        part = {k: v for k, v in full.items() if k != f}
+        assert salmon_problems('t', part) == [f't: the row has {next(k for k in SALMON if k != f)} and no {f}'], f
+    assert salmon_problems('t', dict(full, coop_record='0')) == ['t: the row has coop_room_ui and no coop_record']
+
+
 def bl_target(word, at):
     imm = word & 0x3FFFFFF
     if imm & 0x2000000:
@@ -56,6 +82,7 @@ def bl_target(word, at):
 
 
 def main():
+    selftest()
     problems = []
     have = rows()
     hosts = host_offsets()
@@ -74,6 +101,7 @@ def main():
         for f in REQUIRED:
             if int(row.get(f, '0'), 0) == 0:
                 problems.append(f'{name}: the row has no {f}')
+        problems += salmon_problems(name, row)
         if not t.patches:
             problems.append(f'{name}: no patch table')
             continue
@@ -122,8 +150,9 @@ def main():
                 problems.append(f'set {s}: the original words of {first[0]} and {other[0]} differ, site by site')
     for p in problems:
         print(p)
+    salmon = sorted(n for n in names if int(have.get(n, {}).get('coop_room_ui', '0'), 0))
     print(f'splat3_targets_check: {len(names)} targets, {len(have)} rows, {len(hosts)} host offsets, '
-          f'{len(shared)} patch sets, {len(problems)} problems')
+          f'{len(shared)} patch sets, Salmon Run in {len(salmon)} ({", ".join(salmon) or "none"}), {len(problems)} problems')
     return 1 if problems else 0
 
 

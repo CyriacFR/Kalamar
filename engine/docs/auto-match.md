@@ -9,8 +9,9 @@ With `KLM_MATCH` the player sees nothing of the game until the match's intro: th
 muted and the player's own input is ignored while the runtime drives the lobby, and the window comes up at the stage's
 intro ([Out of sight](#out-of-sight)). The host sets the room's mode, stage and other settings exactly
 ([Room settings](#room-settings)); a launcher can play further rounds in the same room without restarting the game
-([Rounds](#rounds)); a room can have spectators ([Spectators](#spectators)). What was run, and what was not:
-[What was verified](#what-was-verified).
+([Rounds](#rounds)); a room can have spectators ([Spectators](#spectators)). With `mode=salmon` the same flow enters
+the lobby's other private room, a Salmon Run shift of 2 to 4 players ([Salmon Run](#salmon-run)). What was run, and
+what was not: [What was verified](#what-was-verified).
 
 ## Settings
 
@@ -22,8 +23,8 @@ window opens with the error `bad-settings` (status and result files written, exi
 |---|---|
 | `KLM_MATCH` | `host`: create the session, wait for the players, set the teams, start; `join`: join the session a host made. Unset or `off`: nothing (the game starts as usual) |
 | `KLM_MATCH_ID` | the launcher's match id, 1-64 of `A-Z a-z 0-9 - _`, copied into the status and the result. In relay mode give `KLM_LAN_ROOM` the same value (at most 32 characters; the relay upper-cases it): the relay room is what keeps the players of one match apart, and a room that differs from the id is logged |
-| `KLM_MATCH_RULES` | comma-separated keys, [Rule keys](#rule-keys); the room's keys act on the host only. Example: `players=2,teams=Alpha:B,Bravo:A,mode=zones,stage=11,results_hold=15` |
-| `KLM_MATCH_LOADOUT` | path of a `profile.json` ([save-profile.md](save-profile.md)), usually only `weapon` and `gear`: applied to the match's copy of the save, never to the player's ([The match's save](#the-matchs-save)) |
+| `KLM_MATCH_RULES` | comma-separated keys, [Rule keys](#rule-keys); the room's keys act on the host only. Example: `players=2,teams=Alpha:B,Bravo:A,mode=zones,stage=11,results_hold=15`; a Salmon Run shift: `mode=salmon,players=2,stage=random,hazard=100` ([Salmon Run](#salmon-run)) |
+| `KLM_MATCH_LOADOUT` | path of a `profile.json` ([save-profile.md](save-profile.md)), usually only `weapon` and `gear`: applied to the match's copy of the save, never to the player's ([The match's save](#the-matchs-save)); it changes nothing in a Salmon Run shift, whose weapons the game hands out |
 | `KLM_MATCH_STAGES` | `all` (default): the room offers every stage the game's stage lists show, whatever the save's progress; `save`: the save's own list ([Every stage](#every-stage)) |
 | `KLM_MATCH_CMD` | path of a command file the launcher appends lines to: `next [id=<match id>] [<rule keys>]` starts another round in the same room after this one, `quit` closes the game ([Rounds](#rounds)). Without it the game closes (`KLM_MATCH_EXIT=1`) or stays open after the match |
 | `KLM_MATCH_HOST` | guest only: list only the sessions whose host has this nickname; the other hosts' answers to the search are dropped before the game sees them |
@@ -32,7 +33,7 @@ window opens with the error `bad-settings` (status and result files written, exi
 | `KLM_MATCH_STATUS` | path of the status JSON (below), rewritten at every change of state; `{id}` in the path is replaced by the round's match id |
 | `KLM_MATCH_RESULT` | path of the result JSON ([The result](#the-result)), written only when the game ended a match: no result file means no match was played to its end; `<path>.bin` holds the raw record; `{id}` as for the status |
 | `KLM_MATCH_EXIT` | `1`: after the result screens (below) hide the window, mute, and close the game as the window's close button does (save flushed, exit code 0) |
-| `KLM_MATCH_SILENT` | 5-600: in a match, the seconds of session silence after which the flow stops with `connection-lost` ([When a member disappears](#when-a-member-disappears)). Default: 15 in a match of two players (spectators not counted: the rules' `players` less their `S` rows), 45 with more |
+| `KLM_MATCH_SILENT` | 5-600: in a match, the seconds of session silence after which the flow stops with `connection-lost` ([When a member disappears](#when-a-member-disappears)). Default: 15 in a match of two players (spectators not counted: the rules' `players` less their `S` rows), 45 with more; a Salmon Run host: none, it stops on silence only when this is set ([Salmon Run](#when-a-member-of-a-shift-disappears)) |
 | `KLM_MATCH_TIMEOUTS` | each step's time limit in seconds, comma-separated `<step>=<s>`; the steps and their defaults: `boot=300` (process start to the local lobby's network), `list=90` (the session list open and searched; between rounds: the host's room screen back), `create=60` (host: a session made), `players=300` (host: every player in the room), `join=300` (guest: a session found and joined), `start=360` (in the room until the stage loads; a guest's wait includes the other players'), `stage=90` (stage loading to its intro), `match=900` (intro to the match's record), `results=120` (the result screens at most: then the game goes on as if they were over) |
 | `KLM_MATCH_WAIT` | older form of `players=` and `join=` together |
 | `KLM_MATCH_SHOTS` | a folder: a screenshot at each step, `auto-<host\|join>-<nn>-<step>.png`, and of the first frame shown, `reveal-<host\|join>-<match id>.png` |
@@ -53,9 +54,10 @@ why) and the game waits for another command.
 |---|---|---|
 | `players` | 2-10: the host starts once that many are in the session (default 2), the spectators included: 8 players and 2 spectators at most | host |
 | `teams` | `<A\|B\|S\|->` per player in arrival order (`AB`: the host in Alpha, the first guest in Bravo), or by name `teams=<name>:<A\|B\|S\|->,<name>:<A\|B\|S\|->,...` (relay mode); `S` a spectator ([Spectators](#spectators)); `-` leaves the row as the game has it; at most 4 per team and 2 spectators, and the game's own condition for its "Teams OK": two players at least and a player for each team, counting `-` rows (else `bad-settings`). A guest given the same rules (contract 2 gives them to every participant) finds its own seat by its name in them (status `seat`) | host; a guest's own seat |
-| `mode` | `turf`, `zones`, `tower`, `rainmaker`, `clams` (the private room's mode selector, in its order: the game's rule ids 0-4), or the game's own rule name (`--list-match-options`); default `turf` | host |
+| `mode` | `turf`, `zones`, `tower`, `rainmaker`, `clams` (the private room's mode selector, in its order: the game's rule ids 0-4), or the game's own rule name (`--list-match-options`); default `turf`. `salmon`: a Salmon Run shift instead of a private battle, for the host and for every guest ([Salmon Run](#salmon-run)): `players` is then 2-4, `teams`, `spectators_wait` and the four other settings do not apply (`teams` is refused), `stage` names a Salmon Run stage and `hazard` its hazard level | every player |
 | `stage` | `random` (the game's draw among the room's stages; default), a stage's scene name (`scene` in `--list-match-options`) or its number (the game's `VersusSceneInfo` Id, `stage` there): both name the same row of the game's stage table. The scene is the identifier to exchange with a server: it is also the room's `stage`, the status `stage_scenes` and the result's `stage_scene`, and it does not depend on the table's numbering. It must be in the host's room list ([Room settings](#room-settings)) | host |
 | `main_abilities_only`, `figure_gear`, `figure_names`, `reset_settings` | `0` (default) or `1`: the room's four "other settings", in the order of its screen: gear's sub abilities off; the gear the game's NFC figures bring; the names they bring; camera and player settings reset at each match | host |
+| `hazard` | Salmon Run only (`bad-settings` with another mode): the room's hazard level in percent, one the room's selector offers (5 to 200 in steps of 5 on 12.0.1; another value stops the flow in the room, `rules-not-applied`). Without it the room keeps its own (10 in a new room) | host |
 | `results_hold` | 0-600 s (default 10): how long the result screens wait for the player before the runtime moves them on ([Rounds](#rounds)) | each player |
 | `spectators_wait` | 0-600 s (default 60): with teams by name, how long the host waits for missing spectators once every player is in; then the match starts without them ([Spectators](#spectators)) | host |
 
@@ -96,7 +98,10 @@ sees half a file). One JSON object on one line:
 - `stages`, `stage_scenes` (once a room is up): the stages this player's room offers, by number and by scene, in the
   same order ([Room settings](#room-settings)); `room`
   (host: once applied; guest: when the stage loads): the room's settings as the game's own room state holds them,
-  `{"mode", "rule", "rule_name", "stage" (scene or "random"), the four other settings}`.
+  `{"mode", "rule", "rule_name", "stage" (scene or "random"), the four other settings}`;
+- Salmon Run, host only: `stages` and `stage_scenes` are the room's stage selector's, `hazard_levels`
+  `{"min", "max", "count"}` its hazard selector's, and `room` is `{"mode": "salmon", "stage", "hazard"}`
+  ([Salmon Run](#salmon-run)).
 
 | `state` | role | meaning |
 |---|---|---|
@@ -115,11 +120,11 @@ sees half a file). One JSON object on one line:
 
 | `error` | step | reason |
 |---|---|---|
-| `bad-settings` | start | a setting cannot work (no LAN play, no `lobby-lan` start, a bad match id, reveal value or rule key, a stage id the game's stage table does not have, a `KLM_MATCH_LOADOUT` that is not a file, a `KLM_MATCH_STAGES` value) |
+| `bad-settings` | start | a setting cannot work (no LAN play, no `lobby-lan` start, a bad match id, reveal value or rule key, a stage id the game's stage table does not have, a `KLM_MATCH_LOADOUT` that is not a file, a `KLM_MATCH_STAGES` value; `mode=salmon` with more than 4 players, with teams, or on a game build whose Salmon Run offsets are not known: 11.2.0 and 11.3.0) |
 | `save-unavailable` | boot | the match's copy of the save cannot be made, or the player has no save yet (a match needs a save that finished the first launch) |
 | `loadout-failed` | boot | `KLM_MATCH_LOADOUT` is not a JSON object or is refused (an id the game's tables do not have; `reason` names it) |
 | `stage-unavailable` | create | host: the stage asked for is not in this player's room list (`stages`) |
-| `rules-not-applied` | start | host: the room's own state did not show the mode, stage and other settings asked for within 10 s |
+| `rules-not-applied` | start | host: the room's own state did not show the mode, stage and other settings asked for within 10 s; Salmon Run: the stage and the hazard level, or a hazard level the room does not offer |
 | `teams-not-set` | start | host: after the team screen a player's team in the room is not the one asked for, or a step of the room screen did not happen ("ready" not taken, the team screen not opened, "Teams OK" not taken; `reason` names the room screen's state) |
 | `room-timeout` | list | host, between rounds: the room screen did not come back |
 | `boot-timeout` | boot | the game did not reach its local lobby in time |
@@ -135,7 +140,7 @@ sees half a file). One JSON object on one line:
 | `join-failed` | join | guest: a session was listed but joining it did not succeed |
 | `host-left` | start | guest: the host's session traffic stopped for 20 s before the match started |
 | `player-left` | start | host: a player's session traffic stopped for 20 s before the match started |
-| `start-timeout` | start | the match did not start |
+| `start-timeout` | start | the match did not start; Salmon Run, host: the room did not take its OK |
 | `stage-timeout` | stage | the stage loaded but its intro never came |
 | `left-by-player` | any | the player chose *Leave match* in the game's Esc menu, or closed the game's window while the stage loaded or the match ran (below); the status says whether the match was being played (`in_play`) |
 | `match-aborted` | match | the game went back to its lobby without a match result (a player left, the connection was lost); the result file says `"outcome": "aborted"` |
@@ -654,6 +659,279 @@ result file: none ends a match.
 A match the game itself ends early (back on its room or lobby without a record) gives `"outcome": "aborted"`. What a
 player's own departure is: [Leave match](#leave-match).
 
+## Salmon Run
+
+The local lobby's menu has a second private room, above the private battle: Salmon Run (the game's "Coop" mode), a
+shift of 2 to 4 players against the game. `mode=salmon` in `KLM_MATCH_RULES`, for the host and for every guest,
+makes the flow create or join that room, start the shift, show the window at its intro and write its result. Measured
+and run on 12.0.1 only: the 11.2.0 and 11.3.0 rows of `runtime/splat3_addr.c` do not have its offsets, and the mode
+stops there before the window opens (`bad-settings`). What was run: [What was run](#what-was-run).
+
+```text
+host:   KLM_MATCH=host  KLM_MATCH_RULES=mode=salmon,players=2,stage=random,hazard=100
+guests: KLM_MATCH=join  KLM_MATCH_RULES=mode=salmon
+```
+
+Everything else is as for a private battle: `KLM_LAN` (lan or relay mode; in relay mode the relay room is the match
+id), `KLM_START=lobby-lan`, the status and result files, `KLM_MATCH_REVEAL`, `KLM_MATCH_EXIT`, `KLM_MATCH_CMD`,
+`KLM_MATCH_HOST`, the time limits and the screenshots. The rule keys of a shift:
+
+| Key | Values | Who |
+|---|---|---|
+| `mode` | `salmon` | every player (a guest without it opens the private battle's session list; whether that list shows a Salmon Run session was not tried) |
+| `players` | 2-4: the host starts once that many are in the session (default 2); more is `bad-settings` | host |
+| `stage` | `random` (the game's draw; default), a Salmon Run stage's scene name or its number (the game's `CoopSceneInfo` Id; `salmon.stages` of `--list-match-options`). It must be in the room's own list, the host's status `stages`: 7 of the table's 14 rows on 12.0.1 with `KLM_MATCH_STAGES=all`, the default (`stage-unavailable` otherwise) | host |
+| `hazard` | the hazard level in percent, one the room offers: 5 to 200 in steps of 5 on 12.0.1 (the host's status `hazard_levels`; another value is `rules-not-applied`). Without it the room's own level stays: 10 in a new room, the last round's in a later round | host |
+| `results_hold` | as for a private battle | each player |
+
+`teams` is refused (`bad-settings`): a shift has one crew and no stands. The room has nothing else to set and, on
+LAN, no password. It also takes a scenario code (ZL), which fixes a shift's waves, and each player's pre-match screen
+offers "choose a weapon" (X): the flow uses neither, and what the second changes was not looked at (in every shift
+run the game handed each player a weapon of its own draw).
+
+### How a shift is driven
+
+The same presses and signals as a private battle ([How the game is driven](#how-the-game-is-driven)), with these
+differences:
+
+| Step | Presses | Effect waited for |
+|---|---|---|
+| session list | `L` until the menu runs; once the menu has been open for 45 of its frames, `Up`, `Up`, `A` (Salmon Run is the entry above the private battle, the cursor starts on the private battle, `Up` does not wrap; an `Up` before the opening ends is lost and the `A` after it would open the private battle's list) | the session library binds UDP 35000, and the menu's session kind is Salmon Run's: a list of the other kind is backed out of (`B`) and opened again |
+| host: create; guest: join | as a private battle | as a private battle (the lobby's sequence goes through the same states) |
+| host: stage and hazard level | none: written into the room screen's own values while it is up ([The room](#the-room)) | the host's net states hold them (10 s at most) |
+| host: OK | `Down` three times (the rows are the stage, the hazard level and OK, and do not wrap), `A`; again after 3 s while the lobby's sequence stays idle, 3 times at most | the lobby's sequence leaves its idle state for the game's check of the player list (`start-timeout` otherwise) |
+| pre-match | as a private battle: `A` on every game | the stage's scene pack opens (`Cop_...`); a later round on the stage of the round before opens none, and the intro's sound opening stands for it |
+| stage intro | none | the first Salmon Run sound stream after the stage pack and steady presents: the window is shown on the intro's flight over the stage, with the mode's title |
+| shift | none once shown (`A` every 4 s while hidden) | the shift's record ([A shift's result](#a-shifts-result)) |
+| result screens | in the stage, `A` when the player gives no input for `results_hold` s (hidden: every 4 s); none on the lobby's board | the board is left: the window is hidden in that frame ([The end of the result screens](#the-end-of-the-result-screens)) |
+| back in the room (`KLM_MATCH_CMD`, or a game that stays open) | host, hidden: `A` every second on the game's "again?" question (its first choice, "leave") | the lobby's sequence passes through its state 12 and is idle again: the host is on the room screen, a guest in the room's free roam, the session kept |
+
+Measured with two games on one PC (relay mode, 60 frames a second), from the host's start: its session made at 20 to
+21 s, both players in at 28 to 29 s, the room confirmed at 33 s, the stage loading at 37 to 40 s and its intro at 43
+to 46 s (4 runs).
+
+### The end of the result screens
+
+After a shift the game shows its result screens in the stage (16 to 17 s from the record without a press), then, back
+in the lobby, a board of the players' counts (4 s), and then, on the host's game only, a question: leave, or play
+again, with a countdown of 20 s. A guest stands in the room's free roam meanwhile ("waiting for the host").
+Measured on the room screen's state machine (its update and the setter of its countdown, `coop_screen` and
+`coop_countdown` of the build's row; the states are in `auto_match.c`):
+
+- left alone, the question takes "leave" when its countdown ends, and every game is back in the room;
+- "play again" starts another shift at once on every game, guests included, with the room's settings and without the
+  pre-match screen. Run once with the flow as it was before this was handled: it saw nothing of the second shift
+  (its status stayed `results` until the step's time was up) and wrote no result for it.
+
+A launcher owns the rounds, so the player never gets that question. From the shift's record on, the runtime watches
+the room screen from the game's own thread (`coop_screen_frame`, `auto_match.c`):
+
+- when the board comes up, the player's input is cut, so that no press can end the board early or reach what follows
+  it; the runtime itself presses nothing from the moment the lobby is back;
+- once the board has been up for 190 of the screen's frames (3.2 s; a guest's board was left after 223 frames in
+  every run, and the host's question came 4.0 to 4.4 s after the board), the window is hidden and muted. The frame
+  presented after the hide is saved as the `results-over` screenshot (`KLM_MATCH_SHOTS`): the board on the host,
+  without the question, in the runs;
+- should the board end sooner all the same, its end hides the window: the board's state left (a guest), the
+  question's countdown set (the host). That second signal alone would be too late: with it as the only one, the frame
+  after the hide already had the question.
+
+The result screens are over then: with `KLM_MATCH_EXIT=1` the status goes to `finished` and the game closes with the
+question unanswered; with `KLM_MATCH_CMD` the host, out of sight, answers "leave" (A, the choice the cursor starts
+on), and once every game is back in the room the status says `waiting-command` (3 to 5 s after the hide); without
+either the window is shown again on the room.
+
+Not measured, and not read from the game's code either: the screens after a cleared shift. The signals are the room
+screen's state and its countdown, which were the same in every lost shift and carry nothing of the result, so they
+are expected to end a cleared shift's screens the same way; screens the game might show before the board (a reward,
+a boss's result) would come before the signals and be the player's like the others. If the board never came, the
+window would be hidden when the step's time (`results=`) is up; if the lobby showed something else in the board's
+state for longer than the board, it would be cut at 3.2 s.
+
+### The room
+
+Measured on the host's room screen with a function census of a press on each selector, memory reads and writes
+from the live input file, and the code of the functions found ([Tools](#tools)); offsets are 12.0.1's.
+
+- The room screen offers the stage (a selector: "random" and the room's stages), the hazard level (a selector: percent,
+  with the title its level brings) and OK, which is enabled with two players. A guest's screen shows the stage and
+  the hazard level and has no control but "leave the session".
+- The screen's layout object holds each selector's list (the stages as `CoopSceneInfo` Ids with 0xffff for random,
+  `+0x3a8`; the hazard levels in percent, `+0xbc8`) and the values picked (`+0x1850` the stage, `+0x1854` the hazard
+  level); a selector stores its entry's value there when the player moves it, and the room screen's update copies both
+  to the room every frame. The room sends them to the members as net states: the stage's scene name in
+  `spl::CommonPrivateSettingNetState` as a private battle's ("" for random: its random flag stays 0), the hazard
+  level in `spl::CoopPrivateSettingNetState` (`+0x20`, five times the percent). A value written into the net state
+  itself is overwritten within a frame; the save's private settings play no part.
+- What the runtime does (host): at the entry of a function the layout's update runs every frame
+  (`coop_room_ui` of the build's row), it writes the wanted stage and hazard level into the two picked values, once
+  each is in its selector's list (`stage-unavailable`, `rules-not-applied` otherwise); the game then sets the room and
+  sends the settings as when a player picks them (its own selectors keep showing their entries: the window is
+  hidden). Before OK the runtime reads the host's two net states back and goes on only when they hold the stage and
+  the hazard level asked for (`rules-not-applied`). The status gets what the room offers (`stages`, `stage_scenes`,
+  `hazard_levels`) and what it holds (`room`); a guest's status has neither (a guest's copies of the states are not
+  read), and its result has the record's stage and hazard level like the host's.
+
+### A shift's result
+
+The game stores a shift's record beside a private battle's, in the local lobby's state: `LastCoopRecord` (`+0x7bf0`
+of the state in 12.0.1), on every player's game, when the shift ends. The runtime polls it from the stage's load on
+and takes it when its `DateTimeUtc` is new, with 1 to 5 waves, 1 to 4 players and a decided result. Layout (the
+record's reader `main+0x3816eb0`, a wave's `main+0x3813b38`, a player's `main+0x3810078`, by the field names they
+pass):
+
+- record: `StageId` +0xb0, `DateTimeUtc` +0xb8 (Unix seconds), `Difficulty` +0xc4 (five times the hazard level's
+  percent), wave array {buffer +0xc8, capacity +0xd0, start +0xd4, count +0xd8; 0x70 bytes each}, player array
+  {+0x310, +0x318, +0x31c, +0x320; 0xba0 bytes each}, `MyPersonalIndex` +0x31a8, `Result` +0x31ac; both arrays lie in
+  the record;
+- wave: `WaterLevel` +0x50, `EventType` +0x54, `RoundBankedGoldenIkuraNum` +0x58, `RoundIdx` +0x5c,
+  `NormaGoldenIkuraNum` +0x60, `RoundGoldenIkuraSpawnCount` +0x64, `RoundResult` +0x68;
+- player: the name's characters at [+0x100], `WeaponIdArray` +0xac0 (one weapon per wave played), `SpecialId` +0xae8,
+  `GoldenIkuraNum` +0xaec, `IkuraNum` +0xaf0, `KillNum` +0xaf4, `RescuedNum` +0xaf8, `RescueeNum` +0xafc,
+  `AssistGoldenIkuraNum` +0xb00, `IsDisconnectedPlayer` +0xb98.
+
+`Result` and `RoundResult` are one enum of six values, whose names the runtime reads from the game at start: 0
+undecided, 1 a wave cleared, 2 the shift cleared, 3 to 5 the shift lost. Measured: 4 for the shift and for its wave
+when every player was down in wave 1 (every shift run ended so, the played one too). The other values' meaning is
+the enum's order and names, not a run.
+
+The result file (`"version": 2`, as a private battle's) of a host, shortened:
+
+```json
+{"version": 2, "match_id": "Z2", "role": "host", "seat": "player", "seat_asked": "player", "round": 1,
+ "mode": "salmon", "outcome": "failed", "result_code": 4, "result_name": "<the game's name of result 4>",
+ "stage_id": 6, "stage_scene": "<stage 6's scene>", "hazard": 35, "end_utc": 1796043874, "waves_reached": 1,
+ "waves": [{"wave": 1, "water_level": 1, "event": 1, "quota": 4, "delivered": 0, "golden_eggs_appeared": 0,
+            "result_code": 4, "result_name": "<the game's name of result 4>"}],
+ "players": [{"name": "Alpha", "self": true, "golden_eggs": 0, "golden_egg_assists": 0, "power_eggs": 0,
+              "defeated": 0, "rescued_num": 0, "rescuee_num": 0, "special": 20012, "disconnected": false,
+              "weapons": [23010]},
+             {"name": "Bravo", "self": false, ..., "special": 20017, "disconnected": false, "weapons": [26000]}],
+ "members_at_start": 1, "members_at_end": 1,
+ "requested": {"mode": "salmon", "stage": 6, "hazard": 35}, "settings_ok": true,
+ "room": {"mode": "salmon", "stage": "<stage 6's scene>", "hazard": 35},
+ "t0_unix": 1796043792.440, "timeline_s": [["lobby loading", 6.6], ...]}
+```
+
+- `outcome`: `cleared` (`Result` 2), `failed` (3 to 5), `unknown` (anything else), or `aborted` with a `reason` and no
+  record fields when the game went back to its lobby without a record. `result_code` and `result_name` are the
+  game's own value and name. A launcher that only needs "won or lost" reads `outcome`; `cleared` was never produced
+  in a run.
+- `waves_reached`: the waves the record holds (the wave the shift ended in is the last). Per wave: its number, the
+  water level and event as the game's values (`WaterLevel`, `EventType`), `quota` (`NormaGoldenIkuraNum`),
+  `delivered` (`RoundBankedGoldenIkuraNum`), `golden_eggs_appeared` (`RoundGoldenIkuraSpawnCount`) and its result.
+- Per player: `golden_eggs`, `golden_egg_assists`, `power_eggs` (`IkuraNum`), `defeated` (`KillNum`), `rescued_num`
+  (`RescuedNum`: the rescues this player made) and `rescuee_num` (`RescueeNum`: the times this player was rescued;
+  measured in one played shift, in which the player revived the idle crewmate once: 1 and 0 for the player, 0 and 1
+  for the crewmate), `special` and `weapons` (the game's ids: the special and each wave's weapon the shift gave),
+  `disconnected` (`IsDisconnectedPlayer`: see below), `self` (`MyPersonalIndex`).
+- `members_at_start`, `members_at_end`: the other members of the session whose traffic was heard when the shift
+  began and, within the last 5 s, when its record came: what tells that a member's game vanished.
+- `requested` and `settings_ok` (the record's stage and hazard level are the ones asked for; a random stage and a
+  hazard level not asked for are not checked) and `room` are the host's. `<result>.bin` is the raw record.
+- Equal in every player's file (run: host and guest, 6 shifts): `outcome`, `result_code`, `stage_id`, `stage_scene`,
+  `hazard`, `end_utc` (one PC, one clock), the waves and every player's entry but `self`. The two raw records differ
+  only in the players' name buffers' addresses and `MyPersonalIndex`.
+
+### Rounds of shifts
+
+`KLM_MATCH_CMD` works as for a private battle ([Rounds](#rounds)): after a shift the game is back in the room with
+the session kept, the window is hidden, the status says `waiting-command`, and `next [id=<match id>] [stage=...]
+[hazard=...]` starts another shift (a guest's `next id=<id>` is enough), `quit` closes the game. A round cannot
+change the session's kind: `mode=turf` in a Salmon Run session, or `mode=salmon` in a private battle's, is refused
+like any rule that cannot work. Measured: 17 to 18 s from the command to the next shift's intro, on the same stage
+(no scene pack opens: the intro's sound stands for it) and on another.
+
+### When a member of a shift disappears
+
+Measured with two players, each case twice, the second time with the flow's own limits
+([When a member disappears](#when-a-member-disappears) for a private battle's):
+
+| What happens | The other side |
+|---|---|
+| a guest's game vanishes in the shift | the host's game shows nothing: it plays on with the crew that is left (the wave's quota and the crew's markers were the single player's 5 s later) and ends the shift normally, with a record that lists both players and `disconnected` false for the one who vanished (killed before wave 1 began). The flow writes the result as usual, with `members_at_end` below `members_at_start` (1 and 0 in the run). It stops with `connection-lost` only when `KLM_MATCH_SILENT` is set and the session has been silent that long: without the setting a Salmon Run host never stops on silence |
+| the host's game vanishes in the shift | a guest's game shows "communication with the host was interrupted" 5 s later, the shift frozen behind it; after A the guest stands in the local lobby without a session, and no record is made. The flow stops with `connection-lost` once the host has been silent for `KLM_MATCH_SILENT` seconds (default 15 with `players=2` in the guest's own rules or none, 45 with more; 15 s in the run), no result file |
+
+Before the shift (`host-left`, `player-left`, `players-timeout`, `room-not-found`) the flow is a private battle's.
+With three or four players the others' side was not run.
+
+### The save and the loadout
+
+- What the save needs: nothing beyond what any automatic match needs, a save that finished the first launch. The
+  shifts were run on saves at level 1 (`PlayerRank` 0) that never played the game's tutorial or Salmon Run's
+  (`LobbyCoop/IsDoneTutorial00` false); the lobby's menu offered Salmon Run and the room its 40 hazard levels.
+- The room's stages depend on the save's season, as a private battle's do ([Every stage](#every-stage)): with
+  `KLM_MATCH_STAGES=all`, the default, which raises the season in the match's copy of the save, the room offered 7
+  stages; with `save`, on a save that never went online, 3, and a stage outside them stopped the flow with
+  `stage-unavailable` (run once). The runtime sets nothing else in the copy for a shift.
+- What a shift writes: the game commits its save once when the shift ends (a private battle commits nothing after
+  boot). Compared field by field, the copy's save before and after a lost shift differs in one value on the host and
+  on the guest, `Common/SaveCount`, one higher: no grade, points, scales or play record. That commit goes into the
+  match's copy and is deleted with it ([The match's save](#the-matchs-save)): a shift loses the save count and
+  nothing a player would miss. Not measured: a cleared shift.
+- `KLM_MATCH_LOADOUT`: the game hands out a shift's weapons and special itself (each player's are in the result) and
+  every player wears the work suit, so a loadout's `weapon` and `gear` change nothing in a shift. The setting is
+  still taken and applied to the copy of the save (it does not stop the flow; run with a guest's loadout), and the
+  result has no `loadout` member. The one thing of a player's look a shift shows is the work suit, the save's
+  `Common/Coordinates/CoopSkin` with its ownership map `HaveCoopSkinMap`: a save profile key for it does not exist
+  yet.
+- `KLM_MATCH_BENCH=teams` is refused (`bad-settings`): Salmon Run has no team screen.
+
+### Frame time
+
+Measured on the host of two hidden games on one PC (relay mode, 1280x720 output, the flight recorder's log:
+`KLM_FLIGHT=1`, `KLM_FLIGHT_LOG`, `KLM_TRACE=perf`), from 12 s after the intro to the record:
+
+| | Frames | Present interval, median and 99th percentile | GPU time a frame, median and 95th | Renderer's replay a frame, median and 95th | Draws a frame, median |
+|---|---|---|---|---|---|
+| a shift (hazard level 100, nobody playing: its first wave only, 33 s) | 1953 | 16.65 and 20.8 ms | 2.5 and 3.7 ms | 4.0 and 6.2 ms | 395 |
+| a private battle (turf, 185 s) | 10880 | 16.68 and 22.1 ms | 2.4 and 3.4 ms | 9.5 and 11.0 ms | 994 |
+
+Both held 60 frames a second there (27 of the shift's frames and 256 of the battle's came more than 20 ms after the one
+before). The shift measured is the cheap end, a first wave that nobody plays: it drew 2.5 times fewer draws a frame
+than the turf match and cost less than half of its replay time, for the same GPU time. The later waves and the high
+hazard levels of a played shift (more enemies and more ink on screen) were not measured, so this says that a quiet
+shift costs less than a turf match on that PC, not what a busy one costs.
+
+### What was run
+
+All on one Windows PC, 12.0.1, two games through a loopback relay (relay mode). One shift was played by a person,
+its host's window shown at the intro (`KLM_MATCH_REVEAL=intro`, `results_hold=60`, `KLM_MATCH_EXIT=1`; the guest
+idle): the reveal, the controls and a record with real counts (golden eggs delivered past the quota, a rescue),
+lost in wave 1 with both players down; it is the run that showed the "again?" question to the player, before the
+flow hid the window during the board. Every other run was hidden with no player at the controls (so every shift
+ended in its first wave, every player down):
+
+- 6 shifts from process start to both results: set stages and a random one, hazard levels 5, 10, 20, 35, 100 and 200,
+  three of them as rounds in one room with `KLM_MATCH_CMD` (the second on the stage of the first, a refused change
+  of mode between them), `KLM_MATCH_EXIT` and `quit`; both result files agreed on every shared field each time;
+- `KLM_MATCH_STAGES=save` with a stage the save's own list does not have (`stage-unavailable`);
+- a guest killed in the shift, then a host killed in the shift
+  ([When a member of a shift disappears](#when-a-member-of-a-shift-disappears));
+- a guest with `KLM_MATCH_LOADOUT`; the save's fields before and after a shift; the flight recorder's frame log of a
+  shift and of a private battle;
+- the end of the result screens ([The end of the result screens](#the-end-of-the-result-screens)): the room screen's
+  states and countdown on both games with nothing pressed, "play again" taken on the host, and with the window
+  hidden while the board is up a shift with `KLM_MATCH_EXIT` and two with `KLM_MATCH_CMD` (the `results-over`
+  screenshot each time: the board, no question);
+- a private battle with the same build after the change (zones, a random stage, teams by name): its result file has
+  the members it had before.
+
+Not run: a wave cleared (so a cleared shift, the boss wave, the screens after them), a player who leaves in a later
+wave, three or four players (the flow waits for `players` members and presses the same OK; at most two games
+were run at once), lan mode (on the test PC two copies no longer hear each other's broadcasts in lan mode, with the
+main branch's build too: [lan-play.md](lan-play.md), section 7), the hide during the board with a shown window (it
+was run hidden: the screenshot of the frame after it stands for what a shown window would have had), 11.2.0 and
+11.3.0 (the
+refusal there is the row check of `--probe-automatch` and `tests/splat3_targets_check.py`, not a run), the SDL window
+back end.
+
+Without game files: `splat3.exe --probe-automatch` runs the rule keys of a shift, the check of the room's settings,
+the outcome of each result and the result file written from a made-up record (waves in the array's ring order, a
+player's name that closes the JSON string, pointers outside the record), and the refusal of a build's row without
+Salmon Run's offsets; `python tests/splat3_targets_check.py` checks that each build's row has all of those offsets
+or none.
+
 ## Capabilities
 
 `splat3.exe --list-match-options` is also the machine-readable list of what this build drives, for a launcher to pass
@@ -675,6 +953,7 @@ on to a match server as it is. `"format": "splat3-match-options", "version": 1`;
 | `match_loadout` | `KLM_MATCH_LOADOUT` works: `{"setting", "format": "save_profile", "fields": ["weapon", "gear"], "player_save_written": false, "progress_kept": false, "checked_in_result": true}` ([The match's save](#the-matchs-save)) |
 | `capabilities` | names of what this engine does beyond the members above; a launcher shows a feature only when its name is listed. `gear-abilities`: a save profile's `gear_abilities` and `chunks` are applied; `main-abilities`: its `main_abilities` are ([save-profile.md](save-profile.md)) |
 | `result` | the result file's version, outcomes (`completed`, `aborted`, `spectated`) and `seat` (the file has one) |
+| `salmon` | Salmon Run ([Salmon Run](#salmon-run)): `key` (`mode=salmon`), `supported` (this build's row has its offsets: false on 11.2.0 and 11.3.0, where the mode is refused), `players_min` 2, `players_max` 4, `verified_players_max` (2), `teams` and `spectators` false, `stage_random`, `hazard` `{key, unit, min, max, step}` (as measured on 12.0.1; the room's own list is checked at run time, `checked: "room"`, and `default: "room"` is the room's own level), `rounds` true, `result` (its outcomes: `cleared`, `failed`, `aborted`), and `stages`: `{stage, scene, label}` for every row of the game's `CoopSceneInfo` table, of which a room offers its own list (the host's status `stages`) |
 
 A new member may appear in a later version; a member's meaning does not change within a version.
 
@@ -731,6 +1010,8 @@ All runs were made on one Windows PC, with copies of the game talking over loopb
   lobby's sequence, menu and room screen went through the states the flow waits for, and both result files agree on
   the outcome, the teams and every player's entry (in the mode other than turf the guest counted 6 battle frames more
   than the host, as guests did on 11.2.0).
+
+- Salmon Run on 12.0.1: [What was run](#what-was-run) there.
 
 Not verified: more than two players in a match (the row order with more than three guests, the confirm with more than
 four rows, the pre-match start with 8), copies on different PCs or across the internet, the SDL window back end

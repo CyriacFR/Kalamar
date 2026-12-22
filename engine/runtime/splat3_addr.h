@@ -55,6 +55,17 @@ typedef struct {
     uint64_t person_size;              // the match's record: the bytes of one player's entry
     uint64_t person_result;            // a player's entry: its Result (KillNum +0x70 ... IsDisconnectedPlayer +0x84)
     uint64_t person_index;             // a player's entry: PlayerIndex (s32)
+    // auto_match.c, Salmon Run (0: the build has no row for them and mode=salmon is refused)
+    uint64_t coop_room_ui;             // the Salmon Run room's layout: a function of its frame update (x0 the layout)
+    uint64_t coop_screen;              // the Salmon Run room screen's update (x0 the screen: its state at u32 +0x14)
+    uint64_t coop_countdown;           // the setter of that screen's countdown (x0 the frames left)
+    uint64_t net_coop_out;             // CoopPrivateSettingNetState serialize (x0 the state: the host's)
+    uint64_t coop_record;              // the local lobby's state: LastCoopRecord
+    uint64_t coop_my_index;            // the shift's record: MyPersonalIndex (s32), then Result (s32); its size is this + 0x1d0
+    uint64_t coop_person_size;         // the shift's record: the bytes of one player's entry
+    uint64_t coop_person_result;       // a player's entry: SpecialId (s32), then GoldenIkuraNum ... AssistGoldenIkuraNum
+    uint64_t coop_person_gone;         // a player's entry: IsDisconnectedPlayer (u8)
+    uint64_t coop_result_names;        // read-only data: the text of the enum of a shift's and a wave's result
 } Splat3Addr;
 
 // The running target's row, or NULL when the target is not a Splatoon 3 build with a row.

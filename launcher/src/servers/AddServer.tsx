@@ -12,7 +12,7 @@ import { IconFolder } from "../icons";
 import { useApp } from "../ctx";
 import { useS } from "./texts";
 
-const AREAS = ["rooms", "queues", "parties", "friends", "presence", "ratings", "leaderboards", "stats", "moderation", "activities", "series", "population"];
+const AREAS = ["rooms", "queues", "parties", "friends", "presence", "ratings", "leaderboards", "stats", "moderation", "activities", "series", "population", "coop"];
 
 /** What a discovered server is and offers, before it is saved. */
 function ServicePreview({ p }: { p: Preview }) {

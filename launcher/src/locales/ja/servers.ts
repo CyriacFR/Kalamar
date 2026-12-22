@@ -59,6 +59,7 @@ export const servers: ServersDict = {
   "srv.menu.manage": "管理",
   "feat.population": "オンラインのプレイヤー数",
   "feat.series": "シリーズ",
+  "feat.coop": "協力マッチ",
   "srv.err.empty": "ホスト名またはIPv4アドレスを入力してください。",
   "srv.err.ipv6": "IPv6アドレスにはまだ対応していません（ゲームはIPv4のみ対応）。ホスト名またはIPv4アドレスを入力してください。",
   "srv.err.bad_ip": "有効なIPv4アドレスではありません。",

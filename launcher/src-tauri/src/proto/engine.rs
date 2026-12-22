@@ -280,6 +280,19 @@ pub struct Caps {
     pub gear_abilities: bool,
     /// The engine applies `main_abilities` of a save profile: its list's `capabilities` names [`CAP_MAIN_ABILITIES`].
     pub main_abilities: bool,
+    /// 1.1.16: the cooperative match this engine runs (one team against the game, `api.md` "Cooperative matches"): a
+    /// Salmon Run shift ([`runs_salmon`]) under contract 2. `None`: none. [`Caps::modes`] stay the modes of the
+    /// matches of two teams; the cooperative mode is declared beside them ([`game_body`]).
+    pub coop: Option<CoopCaps>,
+}
+
+/// 1.1.16: what this launcher plays as a cooperative match of a community server: its mode key and how many players
+/// one has (the engine's own limits, within the protocol's 2 to 4).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+pub struct CoopCaps {
+    pub mode: String,
+    pub players_min: u64,
+    pub players_max: u64,
 }
 
 fn id_text(v: &Value) -> Option<String> {
@@ -333,6 +346,9 @@ pub fn caps(info: Option<&EngineInfo>) -> Caps {
         rule_keys.push(k.to_string());
     }
     let result_v2 = o.pointer("/result/version").and_then(Value::as_u64).is_some_and(|v| v >= 2);
+    // 1.1.16: a cooperative match is a contract 2 match (every participant gets the rules, results of version 2).
+    let shift = salmon_caps(info);
+    let coop = (result_v2 && shift.supported).then(|| CoopCaps { mode: crate::matchcode::SALMON.to_string(), players_min: u64::from(shift.players_min), players_max: u64::from(shift.players_max) });
     Caps {
         contract_versions: if result_v2 { vec![1, 2] } else { vec![1] },
         modes: if modes.is_empty() { DEFAULT_MODES.iter().map(|s| s.to_string()).collect() } else { modes },
@@ -360,6 +376,67 @@ pub fn caps(info: Option<&EngineInfo>) -> Caps {
         stage_list: if all_stages { "all".into() } else { "host_save".into() },
         gear_abilities: has_capability(o, CAP_GEAR_ABILITIES),
         main_abilities: has_capability(o, CAP_MAIN_ABILITIES),
+        coop,
+    }
+}
+
+/// Whether the engine drives a Salmon Run shift: its list's `salmon.supported` ([`salmon_caps`]). The one test behind
+/// the private match's offer and refusal of a shift (`commands::salmon_runs`) and the cooperative match of community
+/// servers ([`Caps::coop`]).
+pub fn runs_salmon(info: Option<&EngineInfo>) -> bool {
+    salmon_caps(info).supported
+}
+
+/// Salmon Run as the engine's list declares it (its `salmon` member, `engine/docs/auto-match.md` "Capabilities"): the
+/// launcher offers the mode when `supported`. An engine without the member (older bundles) or with `supported` false (a
+/// game build whose offsets it lacks) cannot run a shift. Community servers hear of it only as the cooperative match of
+/// protocol 1.1.16 ([`Caps::coop`], [`game_body`]); [`Caps::modes`] stay the private battles' (the list itself is
+/// relayed verbatim in `options`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+pub struct SalmonCaps {
+    pub supported: bool,
+    pub players_min: u8,
+    pub players_max: u8,
+    /// The hazard levels in percent, kept within those a match code carries (`matchcode::HAZARD_MIN`..`HAZARD_MAX`, a
+    /// multiple of `HAZARD_STEP`).
+    pub hazard_min: u8,
+    pub hazard_max: u8,
+    pub hazard_step: u8,
+    /// The players who ran a shift together with this engine (its `verified_players_max`).
+    pub verified_players_max: u8,
+    /// `{scene: label}` of the game's Salmon Run stages, from the player's own game data, for the result screen.
+    pub stages: serde_json::Map<String, Value>,
+}
+
+/// [`SalmonCaps`] from the engine's list; unsupported without one.
+pub fn salmon_caps(info: Option<&EngineInfo>) -> SalmonCaps {
+    use crate::matchcode::{HAZARD_MAX, HAZARD_MIN, HAZARD_STEP, MAX_SALMON_PLAYERS, MIN_PLAYERS};
+    let Some(s) = info.and_then(|i| i.options.as_ref()).and_then(|o| o.get("salmon")).filter(|s| s.is_object()) else {
+        return SalmonCaps::default();
+    };
+    let num = |p: &str| s.pointer(p).and_then(Value::as_u64);
+    let players_min = num("/players_min").unwrap_or(MIN_PLAYERS as u64).clamp(MIN_PLAYERS as u64, MAX_SALMON_PLAYERS as u64) as u8;
+    let players_max = num("/players_max").unwrap_or(MAX_SALMON_PLAYERS as u64).clamp(players_min as u64, MAX_SALMON_PLAYERS as u64) as u8;
+    // The engine's range, within the one a code carries; the step a multiple of the code's.
+    let step = HAZARD_STEP as u64;
+    let hazard_step = num("/hazard/step").unwrap_or(step).max(step).div_ceil(step).saturating_mul(step).min(HAZARD_MAX as u64) as u8;
+    let hazard_min = num("/hazard/min").unwrap_or(HAZARD_MIN as u64).max(HAZARD_MIN as u64).div_ceil(step).saturating_mul(step).min(u8::MAX as u64) as u8;
+    let hazard_max = num("/hazard/max").unwrap_or(HAZARD_MAX as u64).min(HAZARD_MAX as u64) as u8;
+    let mut stages = serde_json::Map::new();
+    for st in s.get("stages").and_then(Value::as_array).into_iter().flatten().take(256) {
+        if let (Some(scene), Some(label)) = (st.get("scene").and_then(id_text), st.get("label").and_then(Value::as_str).filter(|l| !l.is_empty() && l.len() <= 120)) {
+            stages.insert(scene, json!(label));
+        }
+    }
+    SalmonCaps {
+        supported: s.get("supported").and_then(Value::as_bool) == Some(true) && hazard_min <= hazard_max,
+        players_min,
+        players_max,
+        hazard_min,
+        hazard_max,
+        hazard_step,
+        verified_players_max: num("/verified_players_max").unwrap_or(0).min(MAX_SALMON_PLAYERS as u64) as u8,
+        stages,
     }
 }
 
@@ -367,13 +444,24 @@ pub fn caps(info: Option<&EngineInfo>) -> Caps {
 /// those of the engine's `match_loadout` (a copy of the save for the match). Rounds in one game session are announced
 /// when the engine says a round there is faster than a new game (`rounds.faster_than_restart`), or on request
 /// (`declare_rounds`); engines before that took about 120 s a round against about 50 s for a fresh launch.
-pub fn game_body(build: &str, info: Option<&EngineInfo>, declare_rounds: bool) -> Value {
+///
+/// 1.1.16: `server_coop` says that the server plays cooperative matches (its meta lists the area `coop`). Then, when
+/// the engine runs one ([`Caps::coop`]), the body adds `launcher.coop` and the cooperative mode to `modes` (a server
+/// checks the mode of every match against `modes`). It is never declared to another server: an older one (1.1.15 and
+/// before) would ignore `launcher.coop` but read the mode as one of a match of two teams, which this launcher refuses
+/// (`contract::plan`). `max_players`, `stages` and the engine's rule keys stay those of the matches of two teams.
+pub fn game_body(build: &str, info: Option<&EngineInfo>, declare_rounds: bool, server_coop: bool) -> Value {
     let c = caps(info);
+    let coop = c.coop.as_ref().filter(|_| server_coop);
+    let mut modes = c.modes.clone();
+    if let Some(k) = coop.filter(|k| !modes.contains(&k.mode)) {
+        modes.push(k.mode.clone());
+    }
     let mut body = json!({
         "contract": {"id": crate::proto::contract::CONTRACT_ID, "version": 1},
         "contracts": [{"id": crate::proto::contract::CONTRACT_ID, "versions": c.contract_versions}],
         "build": build,
-        "modes": c.modes,
+        "modes": modes,
         "stages": c.stages,
         "can_select_stage": c.listed && !c.stages.is_empty(),
         "max_players": c.max_players,
@@ -383,6 +471,9 @@ pub fn game_body(build: &str, info: Option<&EngineInfo>, declare_rounds: bool) -
     // 1.1.7: this launcher runs the spectator seat (`spectators.md`), when the engine has places for spectators.
     if c.listed && c.spectator_max > 0 {
         body["launcher"]["spectate"] = json!([crate::proto::SPECTATE_VERSION]);
+    }
+    if coop.is_some() {
+        body["launcher"]["coop"] = json!([crate::proto::COOP_VERSION]);
     }
     if c.listed {
         body["engine"] = json!({
@@ -490,10 +581,10 @@ mod tests {
         assert!(c.rounds && c.uneven_teams && !c.spectators);
         assert_eq!((c.max_players, c.max_per_team), (8, 4));
         assert_eq!(c.rule_keys, ["players", "teams", "mode", "stage", "option_a", "results_hold"]);
-        let b = game_body("exe-1", Some(&info), false);
+        let b = game_body("exe-1", Some(&info), false, false);
         assert_eq!(b["contracts"][0]["versions"], json!([1, 2]));
         assert_eq!(b["engine"]["rounds"], false, "relaunch between games unless asked");
-        assert_eq!(game_body("exe-1", Some(&info), true)["engine"]["rounds"], true);
+        assert_eq!(game_body("exe-1", Some(&info), true, false)["engine"]["rounds"], true);
         assert_eq!(b["can_select_stage"], true);
         assert_eq!(b["options"]["format"], FORMAT, "relayed verbatim");
         assert_eq!(b["stages"], json!(["S1", "S3"]));
@@ -506,7 +597,7 @@ mod tests {
         let info3 = EngineInfo { options: Some(o2), room_stages: Some(vec![json!(3)]), ..info.clone() };
         let c3 = caps(Some(&info3));
         assert_eq!((c3.loadout.clone(), c3.stages.clone(), c3.rounds_faster), (vec!["weapon".to_string(), "gear".to_string()], vec!["S1".to_string(), "S3".to_string()], true), "stage_list all: the whole list, not the room's");
-        let b3 = game_body("exe-1", Some(&info3), false);
+        let b3 = game_body("exe-1", Some(&info3), false, false);
         assert_eq!((b3["engine"]["loadout"].clone(), b3["engine"]["rounds"].clone()), (json!(["weapon", "gear"]), json!(true)), "a faster round is announced");
         assert_eq!((b3["engine"]["match_loadout"].clone(), b3["engine"]["rounds_faster"].clone(), b3["engine"]["stage_list"].clone()), (json!(true), json!(true), json!("all")), "1.1.3 names");
         assert_eq!((b["engine"]["match_loadout"].clone(), b["engine"]["rounds_faster"].clone(), b["engine"]["stage_list"].clone()), (json!(false), json!(false), json!("host_save")));
@@ -518,12 +609,91 @@ mod tests {
         assert_eq!(names(None), json!({"stages": {}, "modes": {}}));
     }
 
+    /// The `salmon` member of an engine that drives a shift (neutral scenes and labels).
+    fn with_salmon(supported: bool) -> Value {
+        let mut o = sample();
+        o["salmon"] = json!({"key": "salmon", "supported": supported, "players_min": 2, "players_max": 4, "verified_players_max": 2,
+            "teams": false, "spectators": false, "stage_random": true,
+            "hazard": {"key": "hazard", "unit": "percent", "min": 5, "max": 200, "step": 5, "default": "room", "checked": "room"},
+            "rounds": true, "result": {"version": 2, "mode": "salmon", "outcomes": ["cleared", "failed", "aborted"]},
+            "stages": [{"stage": 1, "scene": "C1", "label": "Shift one"}, {"stage": 2, "scene": "C2", "label": ""}]});
+        o
+    }
+
+    #[test]
+    fn salmon_run_is_offered_only_when_the_engine_drives_it() {
+        let info = |o: Value| EngineInfo { fingerprint: "f".into(), options: Some(o), room_stages: None, note: None, lang: None };
+        let s = salmon_caps(Some(&info(with_salmon(true))));
+        assert!(s.supported);
+        assert_eq!((s.players_min, s.players_max, s.hazard_min, s.hazard_max, s.hazard_step, s.verified_players_max), (2, 4, 5, 200, 5, 2));
+        assert_eq!(s.stages, json!({"C1": "Shift one"}).as_object().unwrap().clone(), "a stage without a label is left to the screen");
+        // A build whose offsets the engine lacks, an engine without the member, no list at all: not offered.
+        assert!(!salmon_caps(Some(&info(with_salmon(false)))).supported);
+        assert!(!salmon_caps(Some(&info(sample()))).supported);
+        assert!(!salmon_caps(None).supported);
+        let mut odd = with_salmon(true);
+        odd["salmon"]["supported"] = json!("yes");
+        assert!(!salmon_caps(Some(&info(odd))).supported, "a boolean is expected");
+        // Limits outside what a match code carries are brought within it.
+        let mut wide = with_salmon(true);
+        wide["salmon"]["players_max"] = json!(8);
+        wide["salmon"]["players_min"] = json!(1);
+        wide["salmon"]["hazard"] = json!({"min": 1, "max": 999, "step": 3});
+        let w = salmon_caps(Some(&info(wide)));
+        assert_eq!((w.players_min, w.players_max, w.hazard_min, w.hazard_max, w.hazard_step), (2, 4, 5, 200, 5));
+        let mut none = with_salmon(true);
+        none["salmon"]["hazard"] = json!({"min": 250, "max": 300, "step": 5});
+        assert!(!salmon_caps(Some(&info(none))).supported, "no hazard level a code can carry");
+    }
+
+    /// 1.1.16: Salmon Run is declared to a server as its cooperative match, and only to a server that plays them; the
+    /// modes of the matches of two teams, the stages, the player limits and the rule keys do not change.
+    #[test]
+    fn salmon_run_is_declared_only_to_servers_of_cooperative_matches() {
+        let plain = EngineInfo { fingerprint: "f".into(), options: Some(sample()), room_stages: None, note: None, lang: None };
+        let shift = EngineInfo { options: Some(with_salmon(true)), ..plain.clone() };
+        let (a, b) = (caps(Some(&plain)), caps(Some(&shift)));
+        assert_eq!(a.coop, None);
+        assert_eq!(b.coop, Some(CoopCaps { mode: "salmon".into(), players_min: 2, players_max: 4 }));
+        assert!(runs_salmon(Some(&shift)) && !runs_salmon(Some(&plain)) && !runs_salmon(None));
+        assert_eq!(Caps { coop: None, ..b.clone() }, a, "the member changes nothing else");
+        assert!(!b.modes.iter().any(|m| m == "salmon") && !b.rule_keys.iter().any(|k| k == "hazard"), "the modes of two teams");
+        let plain_body = game_body("b", Some(&plain), false, true);
+        // A server without cooperative matches (1.1.15 and older, or one that offers none): nothing changes.
+        let old = game_body("b", Some(&shift), false, false);
+        for k in ["modes", "stages", "engine", "launcher", "max_players", "contracts"] {
+            assert_eq!(old[k], plain_body[k], "{k}");
+        }
+        assert!(old["launcher"].get("coop").is_none());
+        // A server that plays them: `launcher.coop` and the mode, nothing else.
+        let body = game_body("b", Some(&shift), false, true);
+        assert_eq!(body["launcher"]["coop"], json!([crate::proto::COOP_VERSION]));
+        assert_eq!(body["modes"], json!(["turf", "zones", "salmon"]));
+        for k in ["stages", "engine", "max_players", "contracts", "can_select_stage"] {
+            assert_eq!(body[k], plain_body[k], "{k}");
+        }
+        assert_eq!(body["launcher"]["draft"], plain_body["launcher"]["draft"]);
+        // An engine that cannot run a shift, or one whose results are of version 1 (contract 1: the guests would not
+        // get the rules), declares none, whatever the server.
+        for o in [with_salmon(false), { let mut o = with_salmon(true); o["result"] = json!({"version": 1}); o }] {
+            let info = EngineInfo { options: Some(o), ..plain.clone() };
+            assert_eq!(caps(Some(&info)).coop, None);
+            let b = game_body("b", Some(&info), false, true);
+            assert!(b["launcher"].get("coop").is_none() && !b["modes"].as_array().unwrap().iter().any(|m| m == "salmon"), "{b}");
+        }
+        assert!(game_body("b", None, false, true)["launcher"].get("coop").is_none(), "no list: nothing");
+        // The engine's list itself is relayed as it is (`options`), its `salmon` member included.
+        assert_eq!(old["options"]["salmon"]["key"], "salmon");
+        // The page's local names stay the private battles'.
+        assert_eq!(names(Some(&shift)), names(Some(&plain)));
+    }
+
     #[test]
     fn an_engine_with_spectator_places_declares_the_seat() {
         let mut o = sample();
         o["teams"]["spectators"] = json!(true);
         let info = EngineInfo { fingerprint: "f".into(), options: Some(o.clone()), room_stages: None, note: None, lang: None };
-        let b = game_body("exe-1", Some(&info), false);
+        let b = game_body("exe-1", Some(&info), false, false);
         assert!(b["engine"].get("spectator_seats").is_none() && b["launcher"].get("spectate").is_none(), "the 1.1 boolean alone seats nobody");
         assert_eq!(b["engine"]["spectators"], true);
         // The engine's `spectators` member (dc39dfe): two places, every mode, two verified, the host verified, the wait.
@@ -534,14 +704,14 @@ mod tests {
         let c = caps(Some(&info));
         assert_eq!((c.spectator_max, c.spectator_modes.len(), c.spectator_verified.clone(), c.spectator_host), (2, 2, vec!["turf".to_string()], true));
         assert!(c.rule_keys.contains(&"spectators_wait".to_string()));
-        let b = game_body("exe-1", Some(&info), false);
+        let b = game_body("exe-1", Some(&info), false, false);
         assert_eq!(b["engine"]["spectator_seats"], json!({"max": 2, "modes": ["turf", "zones"], "verified_modes": ["turf"], "host": true}));
         assert_eq!(b["launcher"]["spectate"], json!([1]));
         // An engine whose results are of version 1 (contract 1 only) cannot be told the rules with S: no seat.
         o["result"] = json!({"version": 1});
         let info = EngineInfo { options: Some(o), ..info };
         assert_eq!(caps(Some(&info)).spectator_max, 0);
-        assert!(game_body("exe-1", Some(&info), false)["launcher"].get("spectate").is_none());
+        assert!(game_body("exe-1", Some(&info), false, false)["launcher"].get("spectate").is_none());
     }
 
     #[test]
@@ -561,7 +731,7 @@ mod tests {
     fn without_the_list_contract_1_as_before() {
         let c = caps(None);
         assert_eq!((c.contract_versions.clone(), c.modes.len(), c.listed), (vec![1], 5, false));
-        let b = game_body(&build_label(None), None, true);
+        let b = game_body(&build_label(None), None, true, false);
         assert_eq!(b["build"], format!("kalamar/{} runtime/unknown game/{GAME_VERSION}", env!("CARGO_PKG_VERSION")));
         assert_eq!(b["contract"]["version"], 1);
         assert!(b.get("engine").is_none() && b.get("options").is_none());
@@ -578,7 +748,7 @@ mod tests {
         let mut v = sample();
         v["x-padding"] = json!("x".repeat(MAX_OPTIONS_BYTES));
         let info = EngineInfo { fingerprint: "f".into(), options: Some(v), room_stages: None, note: None, lang: None };
-        let b = game_body("b", Some(&info), true);
+        let b = game_body("b", Some(&info), true, false);
         assert!(b.get("options").is_none());
         assert_eq!(b["engine"]["rounds"], true);
     }
@@ -649,7 +819,7 @@ mod tests {
         std::fs::write(&a, b"one").unwrap();
         std::fs::write(&b, b"another size").unwrap();
         assert_ne!(fingerprint(&a), fingerprint(&b));
-        let body = |_: &std::path::Path| game_body(&build_label(Some("4cb0304a1b2c")), None, false);
+        let body = |_: &std::path::Path| game_body(&build_label(Some("4cb0304a1b2c")), None, false, false);
         assert_eq!(body(&a)["build"], body(&b)["build"]);
         assert!(!body(&a)["build"].as_str().unwrap().contains("exe-"));
         std::fs::remove_dir_all(&d).unwrap();

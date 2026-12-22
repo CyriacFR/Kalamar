@@ -27,10 +27,33 @@
 //! the name had when the code was made: a fallback for a guest whose resolver fails). A code made for a relay given as
 //! an IPv4 is format 3. Each guest's launcher resolves the name itself when the match starts.
 //!
+//! Formats 5 and 6 are a Salmon Run shift (`mode=salmon` of the runtime: 2 to 4 players, one crew, no teams), relay
+//! by IPv4 and by host name, laid out as formats 3 and 4 except the byte of players and mode, which becomes two:
+//!
+//! | offset | size | field |
+//! |---|---|---|
+//! | 0 | 1 | format (5) |
+//! | 1 | 3 | game version |
+//! | 4 | 4 | relay IPv4 |
+//! | 8 | 2 | relay port |
+//! | 10 | 1 | players (2-4) |
+//! | 11 | 1 | hazard level in percent ([`HAZARD_MIN`] to [`HAZARD_MAX`], a multiple of [`HAZARD_STEP`]); 0: the room's own |
+//! | 12 | 1 | round |
+//! | 13 | 15 | room base |
+//! | 28 | 1 | host nickname length n (1-32) |
+//! | 29 | n | host nickname, UTF-8 |
+//! | 29+n | 2 | CRC-16 |
+//!
+//! Format 6 puts the relay's host name after the game version as format 4 does. A shift's stage is always the game's
+//! random draw: the engine lists every row of the game's Salmon Run stage table, but a room offers only some of them
+//! (the host's status file says which once its room is up), so a stage named in advance could stop the match.
+//! Launchers that do not know formats 5 and 6 (Kalamar 0.4.0 and older) refuse them as an unsupported version, like
+//! any format they do not know, and the PvP formats 3 and 4 are unchanged.
+//!
 //! The players of a match must run the same game version. A code names the one its launcher builds
 //! (`installer::gamever::CURRENT`), and a code made for another one is refused ([`CodeError::OtherGame`]). Formats 1
 //! and 2, the same fields without the game version, are the codes of Kalamar 0.3.11 and older (Splatoon 3 11.3.0 and
-//! before): they are refused as such ([`CodeError::OldLauncher`]). Those launchers refuse formats 3 and 4 as an
+//! before): they are refused as such ([`CodeError::OldLauncher`]). Those launchers refuse formats 3 and up as an
 //! unsupported version ("This code comes from another version of the launcher (version 3). Update the launcher.").
 //!
 //! The match id the runtime gets (`SPLAT3_MATCH_ID`, and the relay room, which must be the same value) is the room
@@ -47,15 +70,28 @@ pub const PREFIX: &str = "KLM";
 pub const VERSION: u8 = 3;
 /// Codes whose relay is a host name.
 pub const VERSION_NAMED: u8 = 4;
+/// A Salmon Run shift's code, relay by IPv4.
+pub const VERSION_SALMON: u8 = 5;
+/// A Salmon Run shift's code, relay by host name.
+pub const VERSION_SALMON_NAMED: u8 = 6;
 /// The formats of Kalamar 0.3.11 and older (1: relay by IPv4, 2: by name), made for an older game version.
 pub const OLD_VERSIONS: [u8; 2] = [1, 2];
 pub const MAX_RELAY_HOST: usize = 100;
 /// Rule names as the runtime spells them (`SPLAT3_MATCH_RULES`, `mode=`); the index is stored in the code.
 pub const MODES: [&str; 5] = ["turf", "zones", "tower", "rainmaker", "clams"];
+/// The runtime's key for a Salmon Run shift (`mode=salmon`): not one of [`MODES`], its codes have formats of their own.
+pub const SALMON: &str = "salmon";
 pub const ROOM_LEN: usize = 24;
 pub const MAX_HOST_BYTES: usize = 32;
 pub const MIN_PLAYERS: u8 = 2;
 pub const MAX_PLAYERS: u8 = 8;
+/// A Salmon Run shift has 2 to 4 players.
+pub const MAX_SALMON_PLAYERS: u8 = 4;
+/// The hazard levels a Salmon Run room offers on the game version codes are made for (the engine's
+/// `salmon.hazard` of `--list-match-options`: 5 to 200 percent in steps of 5).
+pub const HAZARD_MIN: u8 = 5;
+pub const HAZARD_MAX: u8 = 200;
+pub const HAZARD_STEP: u8 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MatchSpec {
@@ -69,7 +105,10 @@ pub struct MatchSpec {
     pub round: u8,
     pub host: String,
     pub players: u8,
+    /// One of [`MODES`], or [`SALMON`].
     pub mode: String,
+    /// A Salmon Run shift's hazard level in percent (`hazard=`); `None`: the room's own (and always for the other modes).
+    pub hazard: Option<u8>,
 }
 
 /// Why a code was refused. `id()` is the key the UI translates.
@@ -114,16 +153,28 @@ impl MatchSpec {
         Some(MatchSpec { round: self.round.checked_add(1)?, ..self.clone() })
     }
 
+    /// A Salmon Run shift (`mode=salmon`) rather than a private battle.
+    pub fn is_salmon(&self) -> bool {
+        self.mode == SALMON
+    }
+
     /// Checks the fields an encoded code must satisfy.
     pub fn validate(&self) -> Result<(), CodeError> {
         if self.room.len() != ROOM_LEN || !self.room.bytes().all(|b| ROOM_ALPHABET.contains(&b)) {
             return Err(CodeError::Field("room"));
         }
-        if !(MIN_PLAYERS..=MAX_PLAYERS).contains(&self.players) {
+        let max_players = if self.is_salmon() { MAX_SALMON_PLAYERS } else { MAX_PLAYERS };
+        if !(MIN_PLAYERS..=max_players).contains(&self.players) {
             return Err(CodeError::Field("players"));
         }
-        if !MODES.contains(&self.mode.as_str()) {
+        if !MODES.contains(&self.mode.as_str()) && !self.is_salmon() {
             return Err(CodeError::Field("mode"));
+        }
+        // A hazard level belongs to a shift only, and is one a room offers.
+        if let Some(h) = self.hazard
+            && (!self.is_salmon() || !(HAZARD_MIN..=HAZARD_MAX).contains(&h) || h % HAZARD_STEP != 0)
+        {
+            return Err(CodeError::Field("hazard"));
         }
         let h = self.host.trim();
         if h.is_empty() || h.len() > MAX_HOST_BYTES || h != self.host || h.chars().any(char::is_control) {
@@ -234,7 +285,12 @@ pub fn encode(spec: &MatchSpec) -> Result<String, CodeError> {
 fn encode_for(spec: &MatchSpec, game: [u8; 3]) -> Result<String, CodeError> {
     spec.validate()?;
     let mode = MODES.iter().position(|m| *m == spec.mode).unwrap_or(0) as u8;
-    let version = if spec.relay_host.is_some() { VERSION_NAMED } else { VERSION };
+    let version = match (spec.is_salmon(), spec.relay_host.is_some()) {
+        (false, false) => VERSION,
+        (false, true) => VERSION_NAMED,
+        (true, false) => VERSION_SALMON,
+        (true, true) => VERSION_SALMON_NAMED,
+    };
     let mut p = vec![version];
     p.extend(game);
     if let Some(h) = &spec.relay_host {
@@ -243,7 +299,12 @@ fn encode_for(spec: &MatchSpec, game: [u8; 3]) -> Result<String, CodeError> {
     }
     p.extend(spec.relay_ip.octets());
     p.extend(spec.relay_port.to_be_bytes());
-    p.push((spec.players << 4) | mode);
+    if spec.is_salmon() {
+        p.push(spec.players);
+        p.push(spec.hazard.unwrap_or(0));
+    } else {
+        p.push((spec.players << 4) | mode);
+    }
     p.push(spec.round);
     p.extend(pack_room(&spec.room));
     p.push(spec.host.len() as u8);
@@ -268,9 +329,11 @@ pub fn decode(text: &str) -> Result<MatchSpec, CodeError> {
     if OLD_VERSIONS.contains(&version) {
         return Err(CodeError::OldLauncher(version));
     }
-    if version != VERSION && version != VERSION_NAMED {
+    if !matches!(version, VERSION | VERSION_NAMED | VERSION_SALMON | VERSION_SALMON_NAMED) {
         return Err(CodeError::UnsupportedVersion(version));
     }
+    let salmon = matches!(version, VERSION_SALMON | VERSION_SALMON_NAMED);
+    let named = matches!(version, VERSION_NAMED | VERSION_SALMON_NAMED);
     let bytes = b32_decode(chars.as_str())?;
     if bytes.len() < 3 + 25 + 1 + 2 {
         return Err(CodeError::Truncated);
@@ -288,36 +351,43 @@ pub fn decode(text: &str) -> Result<MatchSpec, CodeError> {
     }
     // The rest is laid out as before the game version was added: the format byte, then the fields from offset 1.
     let all = [&all[..1], &all[4..]].concat();
-    // Format 4: the relay's host name, then format 3's fields from the IPv4 on.
-    let (relay_host, owned): (Option<String>, Vec<u8>) = if version == VERSION_NAMED {
+    // Formats 4 and 6: the relay's host name, then the fields of formats 3 and 5 from the IPv4 on.
+    let (relay_host, owned): (Option<String>, Vec<u8>) = if named {
         let h = *all.get(1).ok_or(CodeError::Truncated)? as usize;
         let name = all.get(2..2 + h).ok_or(CodeError::Truncated)?;
         let name = std::str::from_utf8(name).map_err(|_| CodeError::Field("relay"))?.to_string();
-        let mut v1 = vec![VERSION];
+        let mut v1 = vec![all[0]];
         v1.extend(all.get(2 + h..).ok_or(CodeError::Truncated)?);
         (Some(name), v1)
     } else {
         (None, all)
     };
     let body = &owned[..];
-    if body.len() < 25 {
+    // A shift's code has one byte more (players and hazard level apart): the fields after them move by one.
+    let extra = usize::from(salmon);
+    if body.len() < 25 + extra {
         return Err(CodeError::Truncated);
     }
-    let n = body[24] as usize;
-    if body.len() != 25 + n {
+    let n = body[24 + extra] as usize;
+    if body.len() != 25 + extra + n {
         return Err(CodeError::Truncated);
     }
-    let host = std::str::from_utf8(&body[25..]).map_err(|_| CodeError::Field("host"))?.to_string();
-    let mode = *MODES.get((body[7] & 15) as usize).ok_or(CodeError::Field("mode"))?;
+    let host = std::str::from_utf8(&body[25 + extra..]).map_err(|_| CodeError::Field("host"))?.to_string();
+    let (players, mode, hazard) = if salmon {
+        (body[7], SALMON, (body[8] != 0).then_some(body[8]))
+    } else {
+        (body[7] >> 4, *MODES.get((body[7] & 15) as usize).ok_or(CodeError::Field("mode"))?, None)
+    };
     let spec = MatchSpec {
         relay_host,
         relay_ip: Ipv4Addr::new(body[1], body[2], body[3], body[4]),
         relay_port: u16::from_be_bytes([body[5], body[6]]),
-        players: body[7] >> 4,
+        players,
         mode: mode.to_string(),
-        round: body[8],
-        room: unpack_room(&body[9..24]),
+        round: body[8 + extra],
+        room: unpack_room(&body[9 + extra..24 + extra]),
         host,
+        hazard,
     };
     spec.validate()?;
     Ok(spec)
@@ -337,7 +407,12 @@ mod tests {
             host: "Kay".into(),
             players: 2,
             mode: "turf".into(),
+            hazard: None,
         }
+    }
+
+    fn salmon() -> MatchSpec {
+        MatchSpec { players: 3, mode: SALMON.into(), hazard: Some(35), ..spec() }
     }
 
     #[test]
@@ -455,9 +530,19 @@ mod tests {
     #[test]
     fn version_and_prefix_are_checked_first() {
         let code = encode(&spec()).unwrap();
-        assert_eq!(decode(&code.replacen("KLM3", "KLM5", 1)).unwrap_err(), CodeError::UnsupportedVersion(5));
+        for unknown in [0, 7, 8, 9] {
+            assert_eq!(decode(&code.replacen("KLM3", &format!("KLM{unknown}"), 1)).unwrap_err(), CodeError::UnsupportedVersion(unknown));
+        }
         // a format 3 payload under a format 4 prefix: refused (the payload says 3)
         assert_eq!(decode(&code.replacen("KLM3", "KLM4", 1)).unwrap_err(), CodeError::UnsupportedVersion(3));
+        // nor is it read as a Salmon Run shift, or a shift's payload as a private battle
+        for prefix in ["KLM5", "KLM6"] {
+            assert_eq!(decode(&code.replacen("KLM3", prefix, 1)).unwrap_err(), CodeError::UnsupportedVersion(3));
+        }
+        let shift = encode(&salmon()).unwrap();
+        for prefix in ["KLM3", "KLM4", "KLM6"] {
+            assert_eq!(decode(&shift.replacen("KLM5", prefix, 1)).unwrap_err(), CodeError::UnsupportedVersion(VERSION_SALMON));
+        }
         // under an older Kalamar's prefix: that launcher's code
         assert_eq!(decode(&code.replacen("KLM3", "KLM1", 1)).unwrap_err(), CodeError::OldLauncher(1));
         assert_eq!(decode("ABC3-AAAAA").unwrap_err(), CodeError::NotACode);
@@ -503,5 +588,121 @@ mod tests {
         let room = crate::lan::generate_room_code();
         let s = MatchSpec { room, ..spec() };
         assert_eq!(decode(&encode(&s).unwrap()).unwrap(), s);
+    }
+
+    /// Codes worked out by an encoder written apart from this one (the layouts of the module's notes, the room
+    /// alphabet in base32, CRC-16/CCITT-FALSE): the private battles' codes are those of Kalamar 0.4.0, byte for byte.
+    #[test]
+    fn codes_match_an_independent_encoder() {
+        let named = |s: MatchSpec| MatchSpec { relay_host: Some("relay.example.org".into()), ..s };
+        let cases = [
+            (spec(), "KLM3-ANGAA-AQMAB-2SRQG-TEAAA-ATBUC-VDWEX-FYGZH-2J3K4-L5MSG-U5BRF-NRJ"),
+            (
+                named(MatchSpec { players: 4, mode: "tower".into(), round: 3, ..spec() }),
+                "KLM4-ASGAA-AJTQK-UY22M-3F3UZ-S2MPQ-BYGLM-VRQKV-6YADT-A86PC-SSDAB-CDEFG-HJKLM-NPQRS-TUVWX-YZAPF-YC8K2-HA",
+            ),
+            (salmon(), "KLM5-AWGAA-AQMAB-2SRQG-TANTS-AACEG-JLNQS-UWY24-69BDF-HKMPQ-A4MNF-6Z72J"),
+            (
+                named(MatchSpec { players: 4, hazard: Some(200), round: 2, ..salmon() }),
+                "KLM6-A2GAA-AJTQK-UY22M-3F3UZ-S2MPQ-BYGLM-VRQKV-6YADT-A86PC-BGJAJ-AEJNS-W27BF-KPTX3-8CGLQ-UY46B-WY2M3-3TAS",
+            ),
+        ];
+        for (s, code) in cases {
+            assert_eq!(encode(&s).unwrap(), code);
+            assert_eq!(decode(code).unwrap(), s, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_salmon_run_shift_travels_in_formats_5_and_6() {
+        let p = payload(&encode(&salmon()).unwrap());
+        assert_eq!(p[..13], [VERSION_SALMON, 12, 0, 1, 203, 0, 113, 7, 0xB8, 0xD1, 3, 35, 0], "format, game, relay, players, hazard level, round");
+        assert_eq!(p[13..28], pack_room(&salmon().room)[..]);
+        assert_eq!(p[28..32], [3, b'K', b'a', b'y']);
+        assert_eq!(p.len(), 32 + 2);
+        let p = payload(&encode(&MatchSpec { relay_host: Some("r.example.org".into()), ..salmon() }).unwrap());
+        assert_eq!(p[..5], [VERSION_SALMON_NAMED, 12, 0, 1, 13]);
+        assert_eq!(&p[5..18], b"r.example.org");
+        assert_eq!(p[24..27], [3, 35, 0]);
+        // Every field comes back, the room's own hazard level (0 in the code) included.
+        for (players, hazard, round, host, relay) in [(2, Some(5), 0, "Kay", None), (4, Some(200), 255, "Émilie 🦑", Some("relay.example.org")), (3, None, 1, "x", None)] {
+            let s = MatchSpec { players, hazard, round, host: host.into(), relay_host: relay.map(str::to_string), ..salmon() };
+            let code = encode(&s).unwrap();
+            assert!(code.starts_with(if relay.is_some() { "KLM6-" } else { "KLM5-" }), "{code}");
+            assert_eq!(decode(&code).unwrap(), s, "{code}");
+            assert_eq!(decode(&code.to_lowercase().replace('-', " ")).unwrap(), s);
+        }
+        // "Play again" keeps the shift's settings.
+        let n = salmon().next_round().unwrap();
+        assert_eq!((n.round, n.hazard, n.mode.as_str()), (1, Some(35), SALMON));
+        assert_eq!(decode(&encode(&n).unwrap()).unwrap(), n);
+        // Made for another game version: refused as the private battles' codes are.
+        assert_eq!(decode(&encode_for(&salmon(), [13, 0, 0]).unwrap()).unwrap_err(), CodeError::OtherGame("13.0.0".into()));
+    }
+
+    #[test]
+    fn a_shift_has_two_to_four_players_and_a_hazard_level_a_room_offers() {
+        for players in [1, 5, 8] {
+            assert_eq!(encode(&MatchSpec { players, ..salmon() }).unwrap_err(), CodeError::Field("players"), "{players}");
+        }
+        for hazard in [0, 3, 7, 201, 205, 255] {
+            assert_eq!(encode(&MatchSpec { hazard: Some(hazard), ..salmon() }).unwrap_err(), CodeError::Field("hazard"), "{hazard}");
+        }
+        // A private battle has no hazard level.
+        assert_eq!(encode(&MatchSpec { hazard: Some(35), ..spec() }).unwrap_err(), CodeError::Field("hazard"));
+        assert!(encode(&MatchSpec { players: 8, ..spec() }).is_ok(), "eight players stay a private battle's");
+        // The same checks when reading: a well-formed code that carries a value a shift cannot have.
+        let made = |players: u8, hazard: u8| {
+            let mut p = vec![VERSION_SALMON, 12, 0, 1, 203, 0, 113, 7, 0xB8, 0xD1, players, hazard, 0];
+            p.extend(pack_room(&spec().room));
+            p.push(3);
+            p.extend(b"Kay");
+            p.extend(crc16(&p).to_be_bytes());
+            format!("KLM5{}", b32_encode(&p))
+        };
+        assert_eq!(decode(&made(3, 35)).unwrap(), salmon());
+        assert_eq!(decode(&made(5, 35)).unwrap_err(), CodeError::Field("players"));
+        assert_eq!(decode(&made(3, 36)).unwrap_err(), CodeError::Field("hazard"));
+        assert_eq!(decode(&made(3, 0)).unwrap().hazard, None);
+    }
+
+    #[test]
+    fn a_launcher_that_knows_only_the_private_battles_formats_asks_for_an_update() {
+        // Kalamar 0.4.0 reads the format from the digit after the prefix and knows 1 and 2 (refused as an older
+        // launcher's) and 3 and 4; any other digit is `UnsupportedVersion`, which its screen words as "This code comes
+        // from another version of the launcher (version 5). Update the launcher." A shift's code must not look like
+        // one of those four.
+        let known_by_0_4_0 = [OLD_VERSIONS[0], OLD_VERSIONS[1], VERSION, VERSION_NAMED];
+        for s in [salmon(), MatchSpec { relay_host: Some("relay.example.org".into()), ..salmon() }] {
+            let code = encode(&s).unwrap();
+            let digit = code[PREFIX.len()..].chars().next().and_then(|c| c.to_digit(10)).unwrap() as u8;
+            assert!(!known_by_0_4_0.contains(&digit), "{code}");
+            assert_eq!(digit, payload(&code)[0], "the prefix digit is the payload's format");
+        }
+        // This launcher still reads the private battles' codes as before, and never makes formats 5 and 6 for them.
+        for mode in MODES {
+            let code = encode(&MatchSpec { mode: mode.into(), ..spec() }).unwrap();
+            assert!(code.starts_with("KLM3-"), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_damaged_shift_code_is_caught() {
+        let code = encode(&salmon()).unwrap();
+        for i in 5..code.len() {
+            let c = code.as_bytes()[i];
+            if c == b'-' {
+                continue;
+            }
+            let other = ROOM_ALPHABET[(ROOM_ALPHABET.iter().position(|&a| a == c).unwrap() + 1) % 32] as char;
+            let mut bad = code.clone();
+            bad.replace_range(i..i + 1, &other.to_string());
+            match decode(&bad) {
+                Err(CodeError::Checksum) | Err(CodeError::Truncated) | Err(CodeError::Field(_)) => {}
+                other => panic!("symbol {i} of {code}: {other:?}"),
+            }
+        }
+        assert!(decode(&code[..code.len() - 1]).is_err());
+        assert_eq!(decode("KLM5-AAAA").unwrap_err(), CodeError::Truncated);
     }
 }

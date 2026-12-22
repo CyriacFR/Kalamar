@@ -133,6 +133,11 @@ export const shots = [
   { name: "pm-failed", q: "server=relay&game=match&pm=fail", wait: 1500 },
   { name: "pm-results", q: "server=relay&game=match&pm=results", wait: 1500 },
   { name: "pm-results-nogame", q: "server=relay&game=match&pm=results&stages=none", wait: 1500, modes: ["simple"] },
+  // Salmon Run: chosen on Create, a shift's code on Join (and with an engine that cannot run it), a shift's result.
+  { name: "pm-create-salmon", q: "server=relay&page=community", steps: [click(".c-create"), wait(400), click('[data-mode="salmon"]'), wait(400)] },
+  { name: "pm-join-salmon", q: "server=relay&page=community&shift=1", steps: [click(".c-join"), `(() => { const t = document.querySelector('#join-code'); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(t, 'KLM5-7HQ2M-4XRTP-9KD3W-QZ8NB'); t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`, wait(500)] },
+  { name: "pm-join-salmon-update", q: "server=relay&page=community&shift=1&salmon=0", steps: [click(".c-join"), `(() => { const t = document.querySelector('#join-code'); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(t, 'KLM5-7HQ2M-4XRTP-9KD3W-QZ8NB'); t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`, wait(500)] },
+  { name: "pm-results-salmon", q: "server=relay&game=match&pm=salmon", wait: 1500 },
 
   // ---- Settings ---------------------------------------------------------------------------------------------------
   { name: "set-mouse", q: "page=settings&section=mouse" },

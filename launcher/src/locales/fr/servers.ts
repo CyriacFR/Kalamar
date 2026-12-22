@@ -59,6 +59,7 @@ export const servers: ServersDict = {
   "srv.menu.manage": "Gérer",
   "feat.population": "nombre de joueurs en ligne",
   "feat.series": "séries",
+  "feat.coop": "matchs coopératifs",
   "srv.err.empty": "Indiquez un nom d'hôte ou une adresse IPv4.",
   "srv.err.ipv6": "Les adresses IPv6 ne sont pas encore prises en charge (le jeu ne gère que l'IPv4) : indiquez un nom d'hôte ou une adresse IPv4.",
   "srv.err.bad_ip": "Ce n'est pas une adresse IPv4 valide.",

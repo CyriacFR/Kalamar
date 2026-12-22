@@ -773,7 +773,9 @@ pub async fn proto_engine(hub: State<'_, Hub>) -> R<Value> {
     let info = tokio::task::spawn_blocking(move || host.engine()).await.ok().flatten();
     let caps = crate::proto::engine::caps(info.as_ref());
     let names = crate::proto::engine::names(info.as_ref());
-    Ok(json!({"listed": caps.listed, "note": info.and_then(|i| i.note), "caps": caps, "names": names}))
+    // Salmon Run, for the private match's pages only (never part of what a server is told).
+    let salmon = crate::proto::engine::salmon_caps(info.as_ref());
+    Ok(json!({"listed": caps.listed, "note": info.and_then(|i| i.note), "caps": caps, "names": names, "salmon": salmon}))
 }
 
 /// Is the installed game recent enough for the automatic match, and is it the runtime this launcher carries

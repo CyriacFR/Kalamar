@@ -10,7 +10,7 @@ import { duration, leftForfeit, useC, type CKey } from "./texts";
 import { GameCheckNotice, useGameBlocked } from "./GameCheck";
 import { SLOW_AFTER_S, stateKey as waitKey } from "./waiting";
 import { screenKey, screenWanted, useReduced, useWaitInfo } from "./MatchScreen";
-import { ErrorLine, Left, RankBadge, Who, signed, stageFallback, useAction, useLeft, useModeName, vs } from "./ui";
+import { ErrorLine, Left, RankBadge, Who, formatOf, signed, stageFallback, useAction, useLeft, useModeName } from "./ui";
 import { DraftLine } from "./Draft";
 import { StageCard, StageTag } from "../stages";
 import { IconCheck, IconClose, IconCrown } from "../icons";
@@ -18,6 +18,9 @@ import { useApp } from "../ctx";
 import { diagnostic } from "../diagnostic";
 import { CopyButton } from "../ui";
 import { MatchStands, SpectatorLine, WitnessVerdict, isSpectator } from "./Stands";
+import { difficultyOf, isCoop } from "./coop";
+import { SALMON, shiftFromRecord, shiftView } from "../match/salmon";
+import { ShiftCrew, ShiftLostHint, ShiftWaves } from "../match/ShiftBoard";
 
 const RUNNER_BAD = ["refused", "failed", "late"];
 
@@ -50,7 +53,7 @@ function WaitProgress({ r, match }: { r: RunnerStatus; match: J }) {
 }
 
 /** The players of a found match, by team, each with their rank; nothing when the server sent no names. */
-function FoundPlayers({ parts, me }: { parts: J[]; me: string | null }) {
+function FoundPlayers({ parts, me, coop }: { parts: J[]; me: string | null; coop?: boolean }) {
   const { c } = useC();
   const nameOf = (p: J) => String(p?.member_name ?? p?.user?.display_name ?? "").slice(0, 32);
   const players = parts.slice(0, 8).filter((p: J) => nameOf(p));
@@ -61,7 +64,7 @@ function FoundPlayers({ parts, me }: { parts: J[]; me: string | null }) {
         const list = players.filter((p: J) => p.team === t);
         return list.length === 0 ? null : (
           <div key={t} className={`cm-found-team cm-found-team-${t}`}>
-            <h4>{t === "alpha" ? c("room.alpha") : c("room.bravo")}</h4>
+            <h4>{coop ? c("room.crew") : t === "alpha" ? c("room.alpha") : c("room.bravo")}</h4>
             <ul className="cm-list">
               {list.map((p: J) => (
                 <li key={p.user?.id ?? nameOf(p)} className="cm-row">
@@ -94,10 +97,10 @@ export function MatchFound({ match, onClose, inCard }: { match: J; onClose?: () 
   const stage = typeof match.rules?.stage === "string" ? match.rules.stage : null;
   return (
     <div className="stack cm-found">
-      {!inCard && <p className="cm-found-sub">{c("m.found.sub", { format: vs(c, match.rules?.teams), mode: modeName(match.rules?.mode, live.overview?.meta) })}{match.rules?.rated ? ` · ${c("q.rated")}` : ""}</p>}
+      {!inCard && <p className="cm-found-sub">{c("m.found.sub", { format: formatOf(c, match), mode: modeName(match.rules?.mode, live.overview?.meta) })}{match.rules?.rated ? ` · ${c("q.rated")}` : ""}</p>}
       {!inCard && stage && <StageCard id={stage} fallback={stageFallback(L, stage, live.overview?.meta)} className="cm-found-stage" />}
       <DraftLine match={match} />
-      <FoundPlayers parts={parts} me={me} />
+      <FoundPlayers parts={parts} me={me} coop={isCoop(match.rules)} />
       {left !== null && <div className="cm-countdown" role="timer" aria-live="polite">{c("m.accept.left", { s: left })}</div>}
       {isSpectator(match) ? (
         <p className="small">{c("st.watching.found")} {c("m.accepted", { n: accepted, total: parts.length })}</p>
@@ -154,17 +157,76 @@ export function LaunchQuestion({ r, match }: { r: RunnerStatus; match: J | null 
   );
 }
 
-function Outcome({ match }: { match: J }) {
-  const { c, L, lang } = useC();
+/** What the server says of the reports, under any outcome (advanced mode): this player's verdict and why each refused
+ *  report was refused. */
+function ReportsDetail({ match }: { match: J }) {
+  const { c, L } = useC();
   const { advanced } = useApp();
   const me = myId();
   const o = match.outcome;
-  if (!o) return null;
-  const mine = (match.participants ?? []).find((p: J) => p.user?.id === me);
-  const verdict = (o.players ?? []).find((p: J) => p.user_id === me)?.verdict;
+  const verdict = (o?.players ?? []).find((p: J) => p.user_id === me)?.verdict;
   // 1.1.2: why each refused report was refused (`invalid_reasons`: the failed check and the server's explanation).
-  const refused: J[] = Array.isArray(o.invalid_reasons) ? o.invalid_reasons.slice(0, 10) : [];
+  const refused: J[] = Array.isArray(o?.invalid_reasons) ? o.invalid_reasons.slice(0, 10) : [];
   const nameOf = (uid: unknown) => (match.participants ?? []).find((p: J) => p.user?.id === uid)?.user?.display_name ?? String(uid ?? "?");
+  if (!advanced) return null;
+  return (
+    <>
+      {verdict && <p className="small muted">{c("m.verdict", { v: c(`m.verdict.${verdict}` as CKey) === `m.verdict.${verdict}` ? verdict : c(`m.verdict.${verdict}` as CKey) })}</p>}
+      {refused.length > 0 && (
+        <details className="advanced">
+          <summary>{c("m.refused", { n: refused.length })}</summary>
+          <ul className="small cm-score-players">
+            {refused.map((r: J, i: number) => (
+              <li key={i}>{String(nameOf(r.user_id)).slice(0, 32)} · <span className="mono">{String(r.check ?? "?").slice(0, 16)}</span> — {(typeof r.text === "string" ? r.text : L(r.text)).slice(0, 300)}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </>
+  );
+}
+
+/** 1.1.16: the outcome of a cooperative match: the record the server agreed on (`outcome.coop`) on the private match's
+ *  shift board (`match/ShiftBoard.tsx`, read by `salmon.ts`): cleared or not, each wave's quota and delivery, each
+ *  player's counters. One crew: no winner, no loser, no rating. */
+function CoopOutcome({ match }: { match: J }) {
+  const { c, L, t } = useC();
+  const o = match.outcome;
+  const r = shiftFromRecord(o?.coop, myId());
+  const salmon = match.rules?.mode === SALMON;
+  const v = r ? shiftView(r) : null;
+  const title = !r || match.state !== "completed" ? c("m.coop.void")
+    : r.outcome === "cleared" ? (salmon ? t("res.salmon.cleared") : c("m.coop.cleared"))
+    : r.outcome === "failed" ? (salmon ? t("res.salmon.failed") : c("m.coop.failed")) : t("res.salmon.over");
+  const level = difficultyOf(o?.coop?.difficulty);
+  const facts = [
+    level !== null ? (salmon ? t("res.salmon.hazard", { n: level }) : c("m.coop.difficulty", { n: level })) : null,
+    v && v.waves.length > 0 ? t("res.salmon.reached", { n: v.waves.length }) : null,
+  ].filter((x): x is string => !!x);
+  return (
+    <div className={`cm-outcome cm-coop-outcome ${v?.tone === "victory" ? "cm-win" : ""}`}>
+      <h3>
+        {title}
+        <span className="cm-counted">{o?.counted ? c("m.counted") : c("m.notcounted")}</span>
+      </h3>
+      {facts.length > 0 && <p className="small">{facts.join(" · ")}</p>}
+      {v && <ShiftLostHint view={v} className="small muted" />}
+      {v && <ShiftWaves view={v} />}
+      {v && <ShiftCrew view={v} />}
+      {L(o?.summary) && <p>{L(o.summary)}</p>}
+      {o?.rematch_id && <p className="cm-rematch"><strong>{match.rules?.stage ? c("m.rematch.stage") : c("m.rematch")}</strong></p>}
+      <ReportsDetail match={match} />
+    </div>
+  );
+}
+
+function Outcome({ match }: { match: J }) {
+  const { c, L, lang } = useC();
+  const me = myId();
+  const o = match.outcome;
+  if (!o) return null;
+  if (isCoop(match.rules)) return <CoopOutcome match={match} />;
+  const mine = (match.participants ?? []).find((p: J) => p.user?.id === me);
   const winner = o.winner === "alpha" || o.winner === "bravo" ? o.winner : null;
   const changes: J[] = (o.rating_changes ?? []).filter((r: J) => r.user_id === me);
   const teamName = (t: string) => (t === "alpha" ? "Alpha" : t === "bravo" ? "Bravo" : t);
@@ -198,17 +260,7 @@ function Outcome({ match }: { match: J }) {
       {L(o.summary) && !left && <p>{L(o.summary)}</p>}
       <WitnessVerdict match={match} />
       {o.rematch_id && <p className="cm-rematch"><strong>{match.rules?.stage ? c("m.rematch.stage") : c("m.rematch")}</strong></p>}
-      {advanced && verdict && <p className="small muted">{c("m.verdict", { v: c(`m.verdict.${verdict}` as CKey) === `m.verdict.${verdict}` ? verdict : c(`m.verdict.${verdict}` as CKey) })}</p>}
-      {advanced && refused.length > 0 && (
-        <details className="advanced">
-          <summary>{c("m.refused", { n: refused.length })}</summary>
-          <ul className="small cm-score-players">
-            {refused.map((r: J, i: number) => (
-              <li key={i}>{String(nameOf(r.user_id)).slice(0, 32)} · <span className="mono">{String(r.check ?? "?").slice(0, 16)}</span> — {(typeof r.text === "string" ? r.text : L(r.text)).slice(0, 300)}</li>
-            ))}
-          </ul>
-        </details>
-      )}
+      <ReportsDetail match={match} />
       {changes.map((r: J, i: number) => (
         <p key={i} className="cm-delta">
           {c("m.rating", { ladder: r.ladder, delta: typeof r.delta === "number" ? signed(r.delta) : "" })}
@@ -276,12 +328,15 @@ export function MatchCard({ match, compact }: { match: J; compact?: boolean }) {
   const [reduced, setReduced] = useReduced();
   const parts: J[] = match.participants ?? [];
   const cancel = match.cancel_reason ? (`m.cancel.${match.cancel_reason}` as CKey) : null;
-  // The stage played (the record's), else the one asked for.
-  const stage = typeof match.outcome?.record?.stage_scene === "string" ? match.outcome.record.stage_scene : typeof match.rules?.stage === "string" ? match.rules.stage : null;
+  // 1.1.16: a cooperative match has one crew (every participant in alpha).
+  const coop = isCoop(match.rules);
+  // The stage played (the record's, a cooperative match's in its own record), else the one asked for.
+  const played = coop ? match.outcome?.coop?.stage_scene : match.outcome?.record?.stage_scene;
+  const stage = typeof played === "string" ? played : typeof match.rules?.stage === "string" ? match.rules.stage : null;
   return (
     <article className={`card cm-match ${compact ? "cm-compact" : ""}`} aria-live="polite">
       <header className="row">
-        <h2 className="grow">{isSpectator(match) ? c("st.card.title") : c("m.title")} <span className="muted small">{vs(c, match.rules?.teams)} · {modeName(match.rules?.mode, live.overview?.meta)}{match.rules?.rated ? ` · ${c("q.rated")}` : ""}</span></h2>
+        <h2 className="grow">{isSpectator(match) ? c("st.card.title") : c("m.title")} <span className="muted small">{formatOf(c, match)} · {modeName(match.rules?.mode, live.overview?.meta)}{match.rules?.rated ? ` · ${c("q.rated")}` : ""}</span></h2>
         <span className="pill pill-neutral">{c(stateKey) === stateKey ? c("m.state.other") : c(stateKey)}</span>
       </header>
       {stage && <StageTag id={stage} fallback={stageFallback(L, stage, live.overview?.meta)} className="cm-match-stage" />}
@@ -325,10 +380,10 @@ export function MatchCard({ match, compact }: { match: J; compact?: boolean }) {
       {r?.phase === "refused" && <GameCheckNotice />}
       {cancel && <p className="notice notice-info">{c(cancel) === cancel ? match.cancel_reason : c(cancel)}</p>}
       {!compact && parts.length > 0 && (
-        <div className="cm-teams">
-          {(["alpha", "bravo"] as const).map((t) => (
+        <div className={`cm-teams ${coop ? "cm-crew" : ""}`}>
+          {(coop ? (["alpha"] as const) : (["alpha", "bravo"] as const)).map((t) => (
             <div key={t} className={`cm-team cm-team-${t}`}>
-              <h3>{t === "alpha" ? c("room.alpha") : c("room.bravo")}</h3>
+              <h3>{coop ? c("room.crew") : t === "alpha" ? c("room.alpha") : c("room.bravo")}</h3>
               <ul className="cm-list">
                 {parts.filter((p: J) => p.team === t).map((p: J) => (
                   <li key={p.user?.id ?? p.member_name} className="cm-row">

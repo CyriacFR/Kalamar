@@ -4,6 +4,7 @@ import { useI18n, pick } from "../i18n";
 import { lookup } from "../locales";
 import { community as en } from "../locales/en/community";
 import type { Fail, LText } from "./api";
+import { missingParts, refusedPlayers, stageOnly } from "./missing";
 
 export type CKey = keyof typeof en;
 export type CFn = (key: CKey, vars?: Record<string, string | number>) => string;
@@ -34,12 +35,18 @@ export function duration(c: CFn, secs: number): string {
   return s >= 60 ? c("fmt.min", { m: Math.floor(s / 60), s: s % 60 }) : c("fmt.sec", { s });
 }
 
+/** How the game identifiers of `missing` items are named: the player's own names of modes and stages (the launcher's,
+ *  the engine's, the server's catalog), else the id. */
+export interface IdNames { mode?: (id: string) => string; stage?: (id: string) => string }
+
 /** One `missing` item of `incompatible_game` (`match-contract-2.md` 3); unknown items as they are. */
-export function missingText(c: CFn, item: string): string {
-  const [kind, rest = ""] = item.split(/:(.*)/s);
+export function missingText(c: CFn, item: string, ids: IdNames = {}): string {
+  const { kind, rest } = missingParts(item);
+  const named = (f: ((id: string) => string) | undefined) => (f ? f(rest) || rest : rest).slice(0, 80);
   switch (kind) {
     case "contract": return c("inc.contract", { v: rest });
-    case "rule_key": return c("inc.rule_key", { k: rest });
+    // 1.1.16: a room's stage the game cannot be told at all.
+    case "rule_key": return rest === "stage" ? c("inc.rule_key.stage") : c("inc.rule_key", { k: rest });
     case "rounds": return c("inc.rounds");
     case "players": return c("inc.players", { n: rest });
     case "per_team": return c("inc.per_team", { n: rest });
@@ -48,27 +55,43 @@ export function missingText(c: CFn, item: string): string {
     case "spectator_mode": return c("inc.spectator_mode", { k: rest });
     case "spectator_host": return c("inc.spectator_host");
     case "loadout": return c("inc.loadout", { k: rest });
-    case "mode": return c("inc.mode", { k: rest });
-    case "stage": return c("inc.stage", { k: rest });
-    case "launcher": return rest === "draft" ? c("inc.launcher.draft") : rest === "spectate" ? c("inc.launcher.spectate") : item.slice(0, 80);
+    case "mode": return c("inc.mode", { k: named(ids.mode) });
+    case "stage": return c("inc.stage", { k: named(ids.stage) });
+    case "launcher": return rest === "draft" ? c("inc.launcher.draft") : rest === "spectate" ? c("inc.launcher.spectate") : rest === "coop" ? c("inc.launcher.coop") : item.slice(0, 80);
+    // 1.1.15: the server plays one game version only.
+    case "game_version": return rest ? c("inc.game_version", { v: rest.slice(0, 16) }) : item.slice(0, 80);
     default: return item.slice(0, 80);
   }
 }
 
-/** `incompatible_game` with its `details.players[].missing`, as sentences ("your engine cannot do X: update it"). */
-export function incompatibleText(f: Fail, c: CFn, me: string | null, names: Record<string, string> = {}): string | null {
-  const players = Array.isArray(f.data?.players) ? f.data.players : null;
-  if (f.code !== "incompatible_game" || !players) return null;
-  const parts = players.slice(0, 8).map((p: { user_id?: string; missing?: unknown[] }) => {
-    const list = (Array.isArray(p?.missing) ? p.missing : []).slice(0, 12).map((m) => missingText(c, String(m))).join(", ");
-    return p?.user_id && p.user_id === me ? c("inc.me", { list }) : c("inc.other", { name: names[p?.user_id ?? ""] ?? p?.user_id ?? "?", list });
-  });
-  return parts.join(" ");
+/** A queue's requirement (`requirements[]`): the protocol's own ids in the player's language (1.1.16 `coop`; when this
+ *  launcher's game cannot run a cooperative match, `gameRuns` false, it says to update the game), the server's label
+ *  for the others. */
+export function requirementText(c: CFn, L: (x: LText | null | undefined) => string, r: { id?: unknown; label?: LText | null; met?: unknown }, gameRuns: boolean | null = null): string {
+  if (r?.id === "coop") return r.met !== true && gameRuns === false ? c("q.req.coop.update") : c("q.req.coop");
+  return L(r?.label) || String(r?.id ?? "");
 }
 
-/** A command's failure as a sentence: the protocol's known codes are translated, the rest shows the server's message. */
-export function failText(f: Fail, c: CFn, extra: Record<string, string | number> = {}, me: string | null = null): string {
-  const inc = incompatibleText(f, c, me);
+/** `incompatible_game` with its `details.players[].missing`, as sentences, one per player the server names (1.1.16: a
+ *  refused room start names every member who cannot play): "your engine cannot do X: update it", "Lou's game cannot do
+ *  X". A player whose items are all about the room's stage (`stage:<id>`, `rule_key:stage`) is told that the game's
+ *  draw would do, not to update. `names`: display names by user id (else the id). */
+export function incompatibleText(f: Fail, c: CFn, me: string | null, names: Record<string, string> = {}, ids: IdNames = {}): string | null {
+  if (f.code !== "incompatible_game" || !Array.isArray(f.data?.players)) return null;
+  const parts = refusedPlayers(f.data).map((p) => {
+    const list = p.missing.map((m) => missingText(c, m, ids)).join(", ");
+    const mine = !!p.user_id && p.user_id === me;
+    const name = names[p.user_id ?? ""] ?? p.user_id ?? "?";
+    if (stageOnly(p.missing)) return mine ? c("inc.me.stage", { list }) : c("inc.other.stage", { name, list });
+    return mine ? c("inc.me", { list }) : c("inc.other", { name, list });
+  });
+  return parts.length ? parts.join(" ") : null;
+}
+
+/** A command's failure as a sentence: the protocol's known codes are translated, the rest shows the server's message.
+ *  `names` and `ids` name the players and the game identifiers of an `incompatible_game` ([`incompatibleText`]). */
+export function failText(f: Fail, c: CFn, extra: Record<string, string | number> = {}, me: string | null = null, names: Record<string, string> = {}, ids: IdNames = {}): string {
+  const inc = incompatibleText(f, c, me, names, ids);
   if (inc) return inc;
   const key = `err.${f.code}` as CKey;
   const left = f.retry_after_s != null ? duration(c, f.retry_after_s) : "";

@@ -23,6 +23,11 @@
 // of the 13 states its code sets, 1 to 5 are 11.3.0's and the 8 from 11 up are one higher, as are the two it compares
 // with above 5 (27 and 28); measured in a scripted 1v1: 3 idle, 17 searching, 18 creating, 21 joining (11.3.0: 16,
 // 17, 20). The lobby menu's states did not move.
+//
+// Salmon Run (the coop_* offsets and net_coop_out) was measured on 12.0.1 only, and only its row has them: the record's
+// place and layout from the local lobby state's reader and the record's, its wave's and its player's readers (the
+// field names they pass, the offsets they store at), the room's layout from a function census of its stage and hazard
+// selectors (auto_match.c, "Salmon Run"). The 11.2.0 and 11.3.0 rows leave them 0, and mode=salmon is refused there.
 #include <string.h>
 
 #include "host.h"
@@ -66,7 +71,9 @@ static const Splat3Addr rows[] = {
      .pitch_curve = 0x28fc170, .camera_pose = 0x28ebd64, .gyro_processor = 0x2afb77c, .romfs_tag = "c00",
      .lobby_creating = 18, .lobby_joining = 21,
      .plaza_state = 0x6928, .lobby_state = 0x6948, .lobby_abandoned = 0xaf68, .save_rule = 0x223930,
-     .rec_my_index = 0x7b40, .person_size = 0xea8, .person_result = 0xaa0, .person_index = 0xe98},
+     .rec_my_index = 0x7b40, .person_size = 0xea8, .person_result = 0xaa0, .person_index = 0xe98,
+     .coop_room_ui = 0x4154adc, .coop_screen = 0x38f2a10, .coop_countdown = 0x38f92cc, .net_coop_out = 0x3d8ab9c, .coop_record = 0x7bf0, .coop_my_index = 0x31a8,
+     .coop_person_size = 0xba0, .coop_person_result = 0xae8, .coop_person_gone = 0xb98, .coop_result_names = 0x4fff3e1},
 };
 
 const Splat3Addr *splat3_addr(void) {

@@ -58,6 +58,7 @@ export const servers = {
   "srv.menu.manage": "Manage",
   "feat.population": "number of players online",
   "feat.series": "series",
+  "feat.coop": "cooperative matches",
   "srv.err.empty": "Enter a host name or an IPv4 address.",
   "srv.err.ipv6": "IPv6 addresses are not supported yet (the game is IPv4-only): enter a host name or an IPv4 address.",
   "srv.err.bad_ip": "Not a valid IPv4 address.",

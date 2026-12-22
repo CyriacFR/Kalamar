@@ -505,10 +505,12 @@ impl Runner {
         }
         // 2a'. The mode and the stage are final: before anything is closed or started, the player may change the weapon
         // the game will start with (its profile's, read at the launch), until they are ready or shortly before the
-        // launch deadline. Only a player's new game, for a match found ready, whose weapon the match leaves free.
+        // launch deadline. Only a player's new game, for a match found ready, whose weapon the match leaves free. Not for
+        // a cooperative match (1.1.16): the game hands out a shift's weapons itself.
         let weapon_free = !plan.loadout.iter().any(|(slot, _)| slot == "weapon");
         if !continuing
             && !plan.spectator
+            && !plan.coop
             && own == contract::OwnPart::Fresh
             && weapon_free
             && m.get("state").and_then(Value::as_str) == Some("ready")
@@ -944,7 +946,9 @@ impl Runner {
                     && let Some(state) = contract::status_state(&text)
                 {
                     if let Ok(v) = serde_json::from_str::<Value>(&text) {
-                        if let Some(stages) = v.get("stage_scenes").or_else(|| v.get("stages")).and_then(Value::as_array) {
+                        // The room list of a private battle; a shift's host lists its own room's stages (Salmon Run's),
+                        // which are not the battles' (1.1.16).
+                        if let Some(stages) = v.get("stage_scenes").or_else(|| v.get("stages")).and_then(Value::as_array).filter(|_| !plan.coop) {
                             engine::remember_room_stages(&data_dir, stages);
                         }
                         if let Some(code) = v.get("error").and_then(Value::as_str).filter(|c| !c.is_empty() && c.len() <= 64) {

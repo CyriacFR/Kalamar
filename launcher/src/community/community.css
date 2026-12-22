@@ -117,6 +117,8 @@
 .cm-outcome.cm-loss { border-left-color: var(--magenta); }
 .cm-outcome .cm-score { margin: 0 0 var(--sp-1); }
 .cm-outcome .cm-forfeit { margin: 0 0 var(--sp-2); }
+/* 1.1.16: a cooperative match's outcome: the private match's shift board (waves, crew) inside the card. */
+.cm-coop-outcome .res-teams, .cm-coop-outcome .res-table-card { margin-top: var(--sp-3); }
 .cm-forfeit-why { display: block; font-weight: 400; }
 .cm-score-players { list-style: none; margin: var(--sp-1) 0 var(--sp-2); padding: 0; display: grid; gap: 0.15rem; }
 .cm-delta { font-weight: 700; margin: 0; }

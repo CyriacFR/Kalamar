@@ -817,3 +817,57 @@ fn a_game_of_another_version_replaces_its_declaration_with_one_of_nothing() {
         assert!(!now["modes"].as_array().unwrap().is_empty());
     });
 }
+
+/// 1.1.16: the cooperative match is declared once the server's meta lists the area `coop` (an operator's reload,
+/// announced by `meta.changed`), and withdrawn when it no longer does; nothing of it before, with a server that never
+/// lists it (1.1.15 and older), or with a game that cannot run one.
+#[test]
+fn the_cooperative_match_is_declared_as_the_servers_meta_offers_it() {
+    struct Shift(bool);
+    impl GameHost for Shift {
+        fn launch(&self, _: Vec<(String, String)>) -> Result<(), String> {
+            Ok(())
+        }
+        fn status(&self) -> GameRun {
+            GameRun::default()
+        }
+        fn stop(&self) {}
+        fn build_id(&self) -> String {
+            "test".into()
+        }
+        fn engine(&self) -> Option<crate::proto::engine::EngineInfo> {
+            let list = json!({"format": "splat3-match-options", "version": 1, "modes": [{"key": "turf"}], "result": {"version": 2},
+                "salmon": {"key": "salmon", "supported": self.0, "players_min": 2, "players_max": 4, "hazard": {"min": 5, "max": 200, "step": 5}}});
+            Some(crate::proto::engine::EngineInfo { fingerprint: "f".into(), options: Some(list), ..Default::default() })
+        }
+    }
+    let coop = Arc::new(AtomicBool::new(false));
+    let c = coop.clone();
+    let a = api(move |n| json!({"name": "t", "time": "2026-11-12T00:00:00Z", "revision": n, "features": if c.load(SeqCst) { json!(["rooms", "coop"]) } else { json!(["rooms"]) }}));
+    let decl = |v: &Value| (v["launcher"].get("coop").cloned(), v["modes"].as_array().unwrap().iter().any(|m| m == "salmon"));
+    for runs in [true, false] {
+        rt().block_on(async {
+            coop.store(false, SeqCst);
+            let base = a.puts().len();
+            let s = one(&a, &prober(), true).await;
+            let host: Arc<dyn GameHost> = Arc::new(Shift(runs));
+            let job = RelayJob::new("srv", s.client.clone(), host, s.col.clone(), prober(), Duration::from_millis(10));
+            job.declare().await.unwrap();
+            // The server starts playing them: the next meta says so.
+            coop.store(true, SeqCst);
+            job.meta_changed(&json!({"revision": 1000}));
+            idle(&job, 8).await;
+            // And stops.
+            coop.store(false, SeqCst);
+            job.meta_changed(&json!({"revision": 2000}));
+            idle(&job, 8).await;
+            let puts: Vec<Value> = a.puts().into_iter().skip(base).map(|(_, v)| v).collect();
+            let seen: Vec<_> = puts.iter().map(decl).collect();
+            if runs {
+                assert_eq!(seen, vec![(None, false), (Some(json!([1])), true), (None, false)], "{puts:?}");
+            } else {
+                assert!(!seen.is_empty() && seen.iter().all(|d| *d == (None, false)), "nothing of it for a game that cannot run one: {puts:?}");
+            }
+        });
+    }
+}

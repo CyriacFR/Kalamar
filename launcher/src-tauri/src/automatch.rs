@@ -12,7 +12,7 @@
 //! | `start` | `SPLAT3_START` | `lobby-lan` | always (the match needs the LAN lobby) |
 //! | `role` | `SPLAT3_MATCH` | `host` or `join` | always |
 //! | `id` | `SPLAT3_MATCH_ID` | match id (= relay room) | always |
-//! | `rules` | `SPLAT3_MATCH_RULES` | `players=<n>,teams=<AB...>,mode=<mode>` | host |
+//! | `rules` | `SPLAT3_MATCH_RULES` | `players=<n>,teams=<AB...>,mode=<mode>`; a Salmon Run shift: `mode=salmon,players=<n>,stage=random[,hazard=<percent>]` | host; a shift's guests too |
 //! | `host` | `SPLAT3_MATCH_HOST` | host nickname | guest |
 //! | `result` | `SPLAT3_MATCH_RESULT` | path of the result JSON | always |
 //! | `exit` | `SPLAT3_MATCH_EXIT` | `1` | always |
@@ -148,6 +148,12 @@ pub fn alternating_teams(players: u8) -> String {
 }
 
 pub fn rules_string(spec: &MatchSpec) -> String {
+    if spec.is_salmon() {
+        // A Salmon Run shift (`engine/docs/auto-match.md`, "Salmon Run"): one crew, so no `teams=` (the runtime refuses
+        // it with this mode), the game's random stage, and the hazard level when one was chosen (else the room's own).
+        let hazard = spec.hazard.map(|h| format!(",hazard={h}")).unwrap_or_default();
+        return format!("mode={},players={},stage=random{hazard}", crate::matchcode::SALMON, spec.players);
+    }
     format!("players={},teams={},mode={}", spec.players, alternating_teams(spec.players), spec.mode)
 }
 
@@ -174,7 +180,14 @@ pub fn build_match_env(vars: &MatchVars, role: Role, spec: &MatchSpec, paths: &M
     vars.push(&mut env, "id", Some(id));
     match role {
         Role::Host => vars.push(&mut env, "rules", Some(rules_string(spec))),
-        Role::Join => vars.push(&mut env, "host", Some(spec.host.clone())),
+        Role::Join => {
+            // A shift's guests get the rules too: `mode=salmon` makes their game look for a Salmon Run session (the
+            // host's keys are the host's alone; `players=` also sets how long a guest waits on a silent host).
+            if spec.is_salmon() {
+                vars.push(&mut env, "rules", Some(rules_string(spec)));
+            }
+            vars.push(&mut env, "host", Some(spec.host.clone()))
+        }
     }
     vars.push(&mut env, "result", Some(paths.result.display().to_string()));
     vars.push(&mut env, "exit", None);
@@ -274,9 +287,13 @@ pub fn status_from_log(log: &str) -> Option<MatchStatus> {
             hit("results", None);
         } else if msg.starts_with("closing the game") {
             hit("finished", None);
-        } else if msg.starts_with("match record") {
+        } else if msg.starts_with("match record") || msg.starts_with("shift record") {
+            // A private battle's record, a Salmon Run shift's.
             hit("results", None);
-        } else if msg.starts_with("in stage") {
+        } else if msg.starts_with("in stage") || msg.starts_with("stage intro") || msg.starts_with("revealed (stage intro") {
+            // Older runtimes log "in stage"; current ones mark the stage's intro (with any `REVEAL`) and the window shown
+            // at it. The window shown for another reason ("revealed (stage loading)", "(back in the room)", "(error...)")
+            // says nothing of the match's progress.
             hit("in-match", None);
         } else if msg.starts_with("stage loading") {
             hit("loading-stage", msg.split_once('(').map(|(_, r)| r.trim_end_matches(')')));
@@ -325,6 +342,32 @@ pub struct PlayerResult {
     pub deaths: u32,
     pub specials: u32,
     pub disconnected: bool,
+    /// A Salmon Run shift's (`mode` `salmon`): golden eggs delivered, helped to deliver, power eggs, `defeated` (the
+    /// game's `KillNum`), `rescued_num` (`RescuedNum`: the rescues this player made) and `rescuee_num` (`RescueeNum`:
+    /// the times this player was rescued), as measured in a played shift (`engine/docs/auto-match.md`, "A shift's
+    /// result").
+    pub golden_eggs: u32,
+    pub golden_egg_assists: u32,
+    pub power_eggs: u32,
+    pub defeated: u32,
+    pub rescued_num: u32,
+    pub rescuee_num: u32,
+}
+
+/// One wave of a Salmon Run shift: the golden eggs its quota asked for and those delivered, and how the wave ended.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WaveResult {
+    pub wave: u32,
+    pub quota: u32,
+    pub delivered: u32,
+    pub golden_eggs_appeared: u32,
+    /// The wave's result as the game records it (`RoundResult`, `engine/docs/auto-match.md` "A shift's result"): 0
+    /// undecided, 1 the wave cleared, 2 the shift cleared, 3 to 5 the shift lost in this wave (4 measured: every player
+    /// was down). A wave can have its quota met and still be lost: the crew went down before its end.
+    pub result_code: Option<u32>,
+    /// The game's own name of that result (not shown: the screen words the code).
+    pub result_name: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -345,19 +388,44 @@ pub struct MatchResult {
     pub winner: String,
     pub teams: Vec<TeamResult>,
     pub players: Vec<PlayerResult>,
+    /// The file's own `outcome` (version 2): for a Salmon Run shift `cleared`, `failed`, `unknown` or `aborted`. Read
+    /// only: the screens get [`ResultView::outcome`].
+    #[serde(rename(deserialize = "outcome"), skip_serializing)]
+    pub file_outcome: String,
+    /// A Salmon Run shift's hazard level in percent, the waves its record holds (the last one is where it ended), and
+    /// the other members heard when it began and when it ended (fewer at the end: a member's game vanished).
+    pub hazard: Option<f64>,
+    pub waves_reached: Option<u32>,
+    pub waves: Vec<WaveResult>,
+    pub members_at_start: Option<u32>,
+    pub members_at_end: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct ResultView {
     #[serde(flatten)]
     pub result: MatchResult,
-    /// `victory`, `defeat` or `unknown`, from the point of view of the local player (`self`).
+    /// A private battle: `victory`, `defeat` or `unknown`, from the point of view of the local player (`self`). A
+    /// Salmon Run shift, the same for the whole crew: `cleared`, `failed`, `aborted` or `unknown`.
     pub outcome: &'static str,
     pub my_team: Option<String>,
 }
 
 impl MatchResult {
+    pub fn is_salmon(&self) -> bool {
+        self.mode == crate::matchcode::SALMON
+    }
+
     pub fn view(self) -> ResultView {
+        if self.is_salmon() {
+            let outcome = match self.file_outcome.as_str() {
+                "cleared" => "cleared",
+                "failed" => "failed",
+                "aborted" => "aborted",
+                _ => "unknown",
+            };
+            return ResultView { result: self, outcome, my_team: None };
+        }
         let my_team = self.players.iter().find(|p| p.is_self).map(|p| p.team.clone()).filter(|t| !t.is_empty());
         let outcome = match (&my_team, self.winner.as_str()) {
             (Some(_), "") | (None, _) => "unknown",
@@ -392,7 +460,12 @@ mod tests {
             host: "Kay".into(),
             players: 4,
             mode: "turf".into(),
+            hazard: None,
         }
+    }
+
+    fn shift() -> MatchSpec {
+        MatchSpec { players: 3, mode: "salmon".into(), hazard: Some(35), ..spec() }
     }
 
     fn paths() -> MatchPaths {
@@ -443,6 +516,26 @@ mod tests {
         assert_eq!(alternating_teams(2), "AB");
         assert_eq!(alternating_teams(8), "ABABABAB");
         assert_eq!(rules_string(&MatchSpec { mode: "zones".into(), players: 3, ..spec() }), "players=3,teams=ABA,mode=zones");
+    }
+
+    #[test]
+    fn a_salmon_run_shift_has_no_teams_and_its_guests_get_the_rules_too() {
+        assert_eq!(rules_string(&shift()), "mode=salmon,players=3,stage=random,hazard=35");
+        assert_eq!(rules_string(&MatchSpec { hazard: None, players: 2, ..shift() }), "mode=salmon,players=2,stage=random", "the room's own level");
+        for players in 2..=4 {
+            let r = rules_string(&MatchSpec { players, ..shift() });
+            assert!(!r.contains("teams="), "{r}");
+            assert!(r.starts_with("mode=salmon,") && r.contains(&format!("players={players},")), "{r}");
+        }
+        let host = build_match_env(&MatchVars::default(), Role::Host, &shift(), &paths(), "Kay").unwrap();
+        assert_eq!(get(&host, "SPLAT3_MATCH_RULES"), Some("mode=salmon,players=3,stage=random,hazard=35"));
+        assert_eq!(get(&host, "SPLAT3_MATCH_HOST"), None);
+        let guest = build_match_env(&MatchVars::default(), Role::Join, &shift(), &paths(), "Zoe").unwrap();
+        assert_eq!(get(&guest, "SPLAT3_MATCH_RULES"), get(&host, "SPLAT3_MATCH_RULES"), "every member of a shift gets mode=salmon");
+        assert_eq!(get(&guest, "SPLAT3_MATCH_HOST"), Some("Kay"));
+        assert_eq!(get(&guest, "SPLAT3_MATCH"), Some("join"));
+        // A shift of five is refused before anything starts.
+        assert!(matches!(build_match_env(&MatchVars::default(), Role::Host, &MatchSpec { players: 5, ..shift() }, &paths(), "Kay"), Err(AppError::Validation(_))));
     }
 
     #[test]
@@ -531,6 +624,48 @@ mod tests {
         assert!(status_from_log("").is_none());
     }
 
+    /// A current runtime's log of a Salmon Run shift, in the shape of a real one (its lines carry the game's log prefix;
+    /// the stage, the ids and the path are made up): no "in stage" line, a "shift record".
+    #[test]
+    fn a_shifts_log_gives_its_state_too() {
+        let head = "[host] automatch: +0.0 s status booting: the game is starting\n\
+                    [host] automatch: on (host, match M1, mode salmon (game rule 0 R0), stage random, reveal intro, on error exit, result x)\n\
+                    [host] automatch: host, match M1, 2 players\n\
+                    [host] automatch: +7.3 s lobby loading\n\
+                    [host] automatch: +8.8 s lobby network up\n\
+                    [host] automatch: +15.9 s session list open\n\
+                    [host] automatch: +18.9 s search ended\n\
+                    [host] automatch: +21.1 s session created\n\
+                    [host] automatch: +29.0 s all players in\n\
+                    [host] automatch: +32.3 s room settings applied\n\
+                    [host] automatch: +33.9 s room confirmed\n\
+                    [host] automatch: +39.8 s stage loading (Cop_A)\n";
+        let st = status_from_log(head).unwrap();
+        assert_eq!((st.state.as_str(), st.detail.as_deref()), ("loading-stage", Some("Cop_A")));
+        let intro = format!("{head}[host] automatch: +43.35 s the intro's music X\n[host] automatch: +44.3 s stage intro (its frames)\n");
+        assert_eq!(status_from_log(&intro).unwrap().state, "in-match", "the intro is marked whatever the reveal setting");
+        let shown = format!("{intro}[host] automatch: +44.3 s revealed (stage intro)\n[host] automatch: +44.3 s status in-match: the shift is on (Cop_A)\n");
+        assert_eq!(status_from_log(&shown).unwrap().state, "in-match");
+        // Only "revealed" alone after the stage loading (an intro line lost): still the match.
+        assert_eq!(status_from_log(&format!("{head}[host] automatch: +44.3 s revealed (stage intro)\n")).unwrap().state, "in-match");
+        // The record, before the result file is written.
+        let record = format!("{shown}[host] automatch: +82.9 s shift record\n[host] automatch: the record: stage 1, hazard level 35%, 1 waves, 2 players, MyPersonalIndex 0, result 4 (R4)\n");
+        assert_eq!(status_from_log(&record).unwrap().state, "results");
+        let done = format!("{record}[host] automatch: result written to C:\\x\\result.json\n[host] automatch: +103.2 s results over: hidden\n[host] automatch: closing the game (closing the game)\n");
+        assert_eq!(status_from_log(&done).unwrap().state, "finished");
+        // The window shown for another reason is not the match: at the stage loading (`REVEAL=loading`), back in the
+        // room after the results, or on an error.
+        assert_eq!(status_from_log(&format!("{head}[host] automatch: +39.8 s revealed (stage loading)\n")).unwrap().state, "loading-stage");
+        assert_eq!(status_from_log(&format!("{record}[host] automatch: +110.0 s revealed (back in the room)\n")).unwrap().state, "results");
+        let err = format!("{head}[host] automatch: +60.0 s stopped: the stage never showed its intro\n[host] automatch: +60.0 s revealed (error, SPLAT3_MATCH_ON_ERROR=show)\n");
+        assert_eq!(status_from_log(&err).unwrap().state, "error");
+        // A guest's shift: its search is not "creating a room", then the same steps.
+        let guest = "[host] automatch: join, match M1, 2 players\n[host] automatch: +17.3 s session list open\n[host] automatch: +20.3 s search ended\n\
+                     [host] automatch: +26.8 s a session is listed\n[host] automatch: +26.8 s search ended\n[host] automatch: +28.9 s session joined\n";
+        assert_eq!(status_from_log(guest).unwrap().state, "in-room");
+        assert_eq!(status_from_log(&format!("{guest}[host] automatch: +82.9 s shift record\n")).unwrap().state, "results");
+    }
+
     const EXAMPLE: &str = r#"{"match_id": "M42", "role": "host", "rule": 0, "mode": "turf", "stage_id": 11, "stage_scene": "Stage_A",
  "end_utc": 1794342745, "battle_frames": 10800, "duration_s": 180.00, "win_team": 0, "winner": "alpha",
  "deemed_result": -1,
@@ -561,6 +696,85 @@ mod tests {
         let mut none = r;
         none.players.iter_mut().for_each(|p| p.is_self = false);
         assert_eq!(none.view().outcome, "unknown");
+    }
+
+    /// Shaped like a host's result file of a shift (the runtime's version 2), with made-up names and values.
+    const SHIFT: &str = r#"{"version": 2, "match_id": "Z2", "role": "host", "seat": "player", "seat_asked": "player", "round": 1,
+ "mode": "salmon", "outcome": "failed", "result_code": 4, "result_name": "Result4", "stage_id": 6, "stage_scene": "Scene_B",
+ "hazard": 35, "end_utc": 1796043874, "waves_reached": 2,
+ "waves": [{"wave": 1, "water_level": 1, "event": 0, "quota": 4, "delivered": 6, "golden_eggs_appeared": 9, "result_code": 1, "result_name": "Result1"},
+           {"wave": 2, "water_level": 2, "event": 1, "quota": 5, "delivered": 3, "golden_eggs_appeared": 7, "result_code": 4, "result_name": "Result4"}],
+ "players": [{"name": "Alpha", "self": true, "golden_eggs": 5, "golden_egg_assists": 1, "power_eggs": 310, "defeated": 4, "rescued_num": 1, "rescuee_num": 2, "special": 1, "disconnected": false, "weapons": [10, 20]},
+             {"name": "Bravo", "self": false, "golden_eggs": 4, "golden_egg_assists": 0, "power_eggs": 280, "defeated": 2, "rescued_num": 0, "rescuee_num": 1, "special": 2, "disconnected": false, "weapons": [30, 40]}],
+ "members_at_start": 1, "members_at_end": 0,
+ "requested": {"mode": "salmon", "stage": "random", "hazard": 35}, "settings_ok": true,
+ "room": {"mode": "salmon", "stage": "Scene_B", "hazard": 35},
+ "t0_unix": 1796043792.440, "timeline_s": [["lobby loading", 6.6], ["shift record", 82.4]]}"#;
+
+    #[test]
+    fn a_salmon_run_result_is_read_without_teams_or_winner() {
+        let r = parse_result(SHIFT).unwrap();
+        assert!(r.is_salmon());
+        assert_eq!((r.match_id.as_str(), r.stage_scene.as_str(), r.hazard, r.waves_reached), ("Z2", "Scene_B", Some(35.0), Some(2)));
+        assert_eq!(
+            r.waves,
+            [
+                WaveResult { wave: 1, quota: 4, delivered: 6, golden_eggs_appeared: 9, result_code: Some(1), result_name: "Result1".into() },
+                WaveResult { wave: 2, quota: 5, delivered: 3, golden_eggs_appeared: 7, result_code: Some(4), result_name: "Result4".into() }
+            ]
+        );
+        assert_eq!((r.members_at_start, r.members_at_end), (Some(1), Some(0)));
+        assert_eq!(r.players.len(), 2);
+        let a = &r.players[0];
+        assert!(a.is_self && !r.players[1].is_self);
+        assert_eq!((a.golden_eggs, a.golden_egg_assists, a.power_eggs, a.defeated, a.disconnected), (5, 1, 310, 4, false));
+        // Rescues made and times rescued, each player's own.
+        assert_eq!((a.rescued_num, a.rescuee_num), (1, 2));
+        assert_eq!((r.players[1].rescued_num, r.players[1].rescuee_num), (0, 1));
+        assert!(r.teams.is_empty() && r.winner.is_empty() && r.win_team.is_none() && a.team.is_empty());
+        let v = r.clone().view();
+        assert_eq!((v.outcome, v.my_team.as_deref()), ("failed", None));
+        // The outcome is the crew's, from the file: whoever reads it.
+        for (file, shown) in [("cleared", "cleared"), ("failed", "failed"), ("aborted", "aborted"), ("unknown", "unknown"), ("something-new", "unknown"), ("", "unknown")] {
+            assert_eq!(MatchResult { file_outcome: file.into(), ..r.clone() }.view().outcome, shown, "{file}");
+        }
+        // The screen gets the computed outcome once, not the file's member.
+        let json = serde_json::to_value(r.view()).unwrap();
+        assert_eq!(json["outcome"], "failed");
+        assert!(json.get("file_outcome").is_none());
+        assert_eq!(json["waves"][1]["delivered"], 3);
+        // How each wave ended reaches the screen as the file says it.
+        assert_eq!((json["waves"][0]["result_code"].clone(), json["waves"][1]["result_code"].clone(), json["waves"][1]["result_name"].clone()), (serde_json::json!(1), serde_json::json!(4), serde_json::json!("Result4")));
+        assert_eq!(json["players"][0]["golden_eggs"], 5);
+        assert_eq!((json["players"][0]["rescued_num"].clone(), json["players"][0]["rescuee_num"].clone()), (serde_json::json!(1), serde_json::json!(2)));
+        // A private battle's players have none (0 on the screen's side, never shown there).
+        assert_eq!(parse_result(EXAMPLE).unwrap().players[0].rescued_num, 0);
+        // An aborted shift: no record fields.
+        let ab = parse_result(r#"{"version": 2, "match_id": "Z3", "role": "join", "mode": "salmon", "outcome": "aborted", "reason": "back in the lobby without a record", "stage_scene": "", "timeline_s": []}"#).unwrap();
+        assert_eq!(ab.clone().view().outcome, "aborted");
+        assert!(ab.players.is_empty() && ab.waves.is_empty() && ab.hazard.is_none());
+        // A private battle's file keeps its own verdict, whatever its `outcome` member says.
+        let pvp = parse_result(&EXAMPLE.replacen("\"mode\": \"turf\"", "\"outcome\": \"completed\", \"mode\": \"turf\"", 1)).unwrap();
+        assert_eq!(pvp.view().outcome, "victory");
+    }
+
+    /// A shift lost in a wave whose quota was met (the crew went down before the wave's end), shaped like a host's file of
+    /// a played shift, with made-up names and values.
+    #[test]
+    fn a_wave_met_on_a_failed_shift_says_how_it_ended() {
+        let r = parse_result(r#"{"version": 2, "match_id": "Z4", "role": "host", "mode": "salmon", "outcome": "failed", "result_code": 4, "result_name": "Result4",
+ "stage_scene": "Scene_C", "hazard": 5, "waves_reached": 1,
+ "waves": [{"wave": 1, "water_level": 1, "event": 0, "quota": 2, "delivered": 3, "golden_eggs_appeared": 4, "result_code": 4, "result_name": "Result4"}],
+ "players": [{"name": "Alpha", "self": true, "golden_eggs": 3, "rescued_num": 1}, {"name": "Bravo", "self": false, "rescuee_num": 1}],
+ "members_at_start": 1, "members_at_end": 1}"#)
+        .unwrap();
+        let w = &r.waves[0];
+        assert!(w.delivered >= w.quota && w.result_code == Some(4));
+        let json = serde_json::to_value(r.view()).unwrap();
+        assert_eq!((json["outcome"].as_str(), json["waves"][0]["result_code"].as_u64()), (Some("failed"), Some(4)));
+        // A wave without its result (a file of another runtime): no code, nothing claimed.
+        let old = parse_result(r#"{"version": 2, "match_id": "Z5", "role": "join", "mode": "salmon", "outcome": "failed", "waves": [{"wave": 1, "quota": 2, "delivered": 1}]}"#).unwrap();
+        assert_eq!((old.waves[0].result_code, old.waves[0].result_name.as_str()), (None, ""));
     }
 
     #[test]

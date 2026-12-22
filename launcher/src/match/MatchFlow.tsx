@@ -10,6 +10,8 @@ import { IconBack, IconCrown, IconRefresh, IconStop } from "../icons";
 import { diagnostic } from "../diagnostic";
 import { CopyButton } from "../ui";
 import { useStageInfo } from "../stages";
+import { SALMON, shiftView } from "./salmon";
+import { ShiftCrew, ShiftLostHint, ShiftWaves } from "./ShiftBoard";
 
 export type Phase = "idle" | "connecting" | "results" | "failed";
 
@@ -340,17 +342,53 @@ function Failed() {
 const TEAM_CLASS: Record<string, string> = { alpha: "t-alpha", bravo: "t-bravo", charlie: "t-charlie", delta: "t-delta" };
 const teamKey = (n: string) => (TEAM_CLASS[n.toLowerCase()] ?? "t-alpha");
 
-function Results() {
-  const { t, lang } = useI18n();
+/** Stage and mode names from the player's own game data (the engine's list, cached by the launcher), Salmon Run's
+ *  stages included; null until read (the screens then show the raw id). */
+function useEngineNames(): { stages?: Record<string, string>; modes?: Record<string, string>; salmonStages?: Record<string, string> } | null {
+  const [names, setNames] = useState<{ stages?: Record<string, string>; modes?: Record<string, string>; salmonStages?: Record<string, string> } | null>(null);
+  useEffect(() => {
+    void import("../community/api").then(({ proto }) => proto.engine()).then((e) => setNames(e ? { ...e.names, salmonStages: e.salmon?.stages } : null)).catch(() => setNames(null));
+  }, []);
+  return names;
+}
+
+/** "Play again" and "Back", under every result. */
+function ResultActions() {
+  const { t } = useI18n();
   const f = useMatchFlow();
   const { go } = useApp();
-  const r = f.result!;
   const [again, setAgain] = useState<string | null>(null);
-  // Stage and mode names from the player's own game data (the engine's list, cached by the launcher); else the raw id.
-  const [names, setNames] = useState<{ stages?: Record<string, string>; modes?: Record<string, string> } | null>(null);
-  useEffect(() => {
-    void import("../community/api").then(({ proto }) => proto.engine()).then((e) => setNames(e?.names ?? null)).catch(() => setNames(null));
-  }, []);
+  const playAgain = async () => {
+    try {
+      setAgain(null);
+      await f.playAgain();
+      go("community");
+    } catch (e) {
+      setAgain(errorText(toAppError(e), t));
+    }
+  };
+  return (
+    <>
+      {again && <div className="notice notice-error" role="alert">{again}</div>}
+      <div className="row res-actions">
+        <button className="btn btn-big" onClick={() => void playAgain()}><IconRefresh /> {t("res.again")}</button>
+        <button className="btn btn-ghost btn-big" onClick={() => { f.dismiss(); go("play"); }}><IconBack /> {t("mc.back")}</button>
+        <span className="hint grow">{f.role === "host" ? t("res.again.host") : t("res.again.join")}</span>
+      </div>
+    </>
+  );
+}
+
+function Results() {
+  const f = useMatchFlow();
+  return f.result?.mode === SALMON ? <ShiftResults /> : <BattleResults />;
+}
+
+function BattleResults() {
+  const { t, lang } = useI18n();
+  const f = useMatchFlow();
+  const r = f.result!;
+  const names = useEngineNames();
   // The stage as the game shows it: its name in the interface language and its picture behind the banner.
   const stageOf = useStageInfo();
   const stage = r.stage_scene ? stageOf(r.stage_scene, names?.stages?.[r.stage_scene]) : null;
@@ -362,15 +400,6 @@ function Results() {
   const players = [...r.players].sort((a, b) => a.team.localeCompare(b.team) || b.paint - a.paint);
   const best = Math.max(1, ...players.map((p) => p.paint));
   const teamName = (n: string) => t(`team.${n.toLowerCase()}` as Key) === `team.${n.toLowerCase()}` ? n : t(`team.${n.toLowerCase()}` as Key);
-  const playAgain = async () => {
-    try {
-      setAgain(null);
-      await f.playAgain();
-      go("community");
-    } catch (e) {
-      setAgain(errorText(toAppError(e), t));
-    }
-  };
   const when = r.end_utc ? formatDateTime(new Date(r.end_utc * 1000), lang) : "";
   return (
     <div className="stage stage-results" role="dialog" aria-modal="true" aria-labelledby="res-title">
@@ -439,12 +468,53 @@ function Results() {
           </table>
         </section>
 
-        {again && <div className="notice notice-error" role="alert">{again}</div>}
-        <div className="row res-actions">
-          <button className="btn btn-big" onClick={() => void playAgain()}><IconRefresh /> {t("res.again")}</button>
-          <button className="btn btn-ghost btn-big" onClick={() => { f.dismiss(); go("play"); }}><IconBack /> {t("mc.back")}</button>
-          <span className="hint grow">{f.role === "host" ? t("res.again.host") : t("res.again.join")}</span>
-        </div>
+        <ResultActions />
+      </div>
+    </div>
+  );
+}
+
+/** A Salmon Run shift's result: the crew's outcome, each wave's golden eggs against its quota, each player's eggs, the
+ *  game's "defeated" count, the rescues the player made (`rescued_num`) and the times the player was rescued
+ *  (`rescuee_num`). No team, winner or turf: a shift has one crew. Shown once the result file exists; the game closes
+ *  by itself after its own result board (`SPLAT3_MATCH_EXIT`), so "Play again" here is the launcher's next round. */
+function ShiftResults() {
+  const { t, lang } = useI18n();
+  const f = useMatchFlow();
+  const r = f.result!;
+  const names = useEngineNames();
+  const stageOf = useStageInfo();
+  const stage = r.stage_scene ? stageOf(r.stage_scene, names?.salmonStages?.[r.stage_scene]) : null;
+  const v = shiftView(r);
+  const title = r.outcome === "cleared" ? t("res.salmon.cleared") : r.outcome === "failed" ? t("res.salmon.failed") : r.outcome === "aborted" ? t("res.salmon.aborted") : t("res.salmon.over");
+  const when = r.end_utc ? formatDateTime(new Date(r.end_utc * 1000), lang) : "";
+  const facts = [
+    r.hazard != null ? t("res.salmon.hazard", { n: r.hazard }) : null,
+    r.waves_reached != null && r.outcome !== "aborted" ? t("res.salmon.reached", { n: r.waves_reached }) : null,
+  ].filter((x): x is string => !!x);
+  return (
+    <div className="stage stage-results" role="dialog" aria-modal="true" aria-labelledby="res-title">
+      <div className="results">
+        <header className={`res-banner ${v.tone} ${stage?.picture ? "res-has-stage" : ""}`}>
+          {stage?.picture && <img className="res-banner-stage" src={stage.picture} alt="" aria-hidden="true" draggable={false} />}
+          <div className="res-banner-ink" aria-hidden="true" />
+          <div>
+            <div className="eyebrow">{t("res.eyebrow", { mode: t("mode.salmon"), stage: stage?.name ?? "—" })}</div>
+            <h1 id="res-title" className="display res-title">{title}</h1>
+            <p className="res-sub">
+              {facts.join(" · ")}
+              {when && <>{facts.length ? " · " : ""}<span className="muted">{when}</span></>}
+            </p>
+            {r.outcome === "aborted" && <p className="res-sub muted">{t("res.salmon.aborted.hint")}</p>}
+            <ShiftLostHint view={v} className="res-sub muted" />
+          </div>
+          <IconCrown className="res-crown" />
+        </header>
+
+        <ShiftWaves view={v} />
+        <ShiftCrew view={v} />
+
+        <ResultActions />
       </div>
     </div>
   );

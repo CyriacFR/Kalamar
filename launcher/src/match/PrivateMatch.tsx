@@ -11,14 +11,38 @@ import { useMatchFlow } from "./MatchFlow";
 import { ServerPicker, relayText, selectedServer } from "../servers/ServerPicker";
 import { ServerSwitch } from "../servers/ServerMenu";
 import { GameCheckNotice, useGameCheck } from "../community/GameCheck";
+import { proto } from "../community/api";
+import { SALMON, effectiveMode, fitPlayers, hazardLevels, joinBlock, pickHazard, playerChoices, salmonOffered, salmonRefused, type SalmonState } from "./salmon";
 
+/** The modes of the page; Salmon Run is shown only when the installed engine runs it (`salmonOffered`). */
 export const MODES: { id: MatchModeId; verified: boolean }[] = [
   { id: "turf", verified: true },
   { id: "zones", verified: false },
   { id: "tower", verified: false },
   { id: "rainmaker", verified: false },
   { id: "clams", verified: false },
+  { id: "salmon", verified: false },
 ];
+
+/** What the installed engine says of Salmon Run (`proto_engine`, read from its cached list; the first time it lists
+ *  its options without a window), asked when `enabled`. `undefined` while asked. */
+export function useSalmonCaps(enabled = true): SalmonState {
+  const [s, setS] = useState<SalmonState>(undefined);
+  useEffect(() => {
+    if (!enabled) return;
+    let alive = true;
+    proto.engine().then((e) => { if (alive) setS(e?.salmon ?? null); }).catch(() => { if (alive) setS(null); });
+    return () => { alive = false; };
+  }, [enabled]);
+  return s;
+}
+
+/** "2 players · Turf", and a shift's hazard level. */
+function rulesText(spec: { players: number; mode: string; hazard: number | null }, t: TFn): string {
+  const parts = [`${spec.players} ${t("mc.players")}`, t(`mode.${spec.mode}` as Key)];
+  if (spec.mode === SALMON && spec.hazard != null) parts.push(t("mc.salmon.fact", { n: spec.hazard }));
+  return parts.join(" · ");
+}
 
 type View = "choose" | "create" | "join";
 
@@ -26,6 +50,14 @@ type View = "choose" | "create" | "join";
  *  joins no private match, like the community's matches; the page says so with the community's "update" notice. */
 function useOtherGame(): boolean {
   return !!useGameCheck()?.old_version;
+}
+
+/** The notice of a failed match command: the backend's refusal of a shift on a game that cannot run one says to update
+ *  the game (`notice`: the page's own words for it), anything else as usual. */
+function useMatchErrorNotice(notice: Key): (e: unknown) => Notice {
+  const { t } = useI18n();
+  const errNotice = useErrorNotice();
+  return (e: unknown) => (salmonRefused(toAppError(e)) ? { kind: "error", text: t(notice) } : errNotice(e));
 }
 
 /** `checksum`, `version:2`, `field:host`... from the backend's validation error on the field `code`. */
@@ -132,9 +164,12 @@ function Create() {
   const { t } = useI18n();
   const { config, player, go, setConfig, servers, advanced } = useApp();
   const flow = useMatchFlow();
-  const errNotice = useErrorNotice();
+  const errNotice = useMatchErrorNotice("mc.salmon.update.host");
   const [players, setPlayers] = useState(() => config?.ui.match_players || 2);
   const [mode, setMode] = useState<MatchModeId>(() => MODES.find((m) => m.id === config?.ui.match_mode)?.id ?? "turf");
+  // A shift's hazard level: the one picked (else a new room's own), and the slider's position while it moves.
+  const [hazardWanted, setHazardWanted] = useState<number | null>(flow.rematch?.spec.hazard ?? null);
+  const [hazardDraft, setHazardDraft] = useState<number | null>(null);
   const [plan, setPlan] = useState<MatchPlan | null>(flow.rematch);
   const [err, setErr] = useState<Notice | null>(null);
   const [starting, setStarting] = useState(false);
@@ -144,6 +179,14 @@ function Create() {
   const server = sel ? relayText(sel) : "";
   const hasName = !!player.profile?.name?.trim();
   const otherGame = useOtherGame();
+  const salmon = useSalmonCaps();
+  // The rules the code is made with: a shift only once the engine is known to run one (`wanted` null: still asked),
+  // its player counts, its hazard level.
+  const wanted = effectiveMode(mode, salmon) as MatchModeId | null;
+  const choices = playerChoices(wanted ?? mode, salmon);
+  const count = fitPlayers(players, choices);
+  const levels = hazardLevels(salmon);
+  const hazard = wanted === SALMON ? pickHazard(hazardWanted, levels) : null;
 
   // The rematch plan wins once; later changes of the rules keep its room.
   useEffect(() => {
@@ -151,18 +194,19 @@ function Create() {
       setPlan(flow.rematch);
       setPlayers(flow.rematch.spec.players);
       setMode(flow.rematch.spec.mode);
+      setHazardWanted(flow.rematch.spec.hazard);
     }
   }, [flow.rematch]);
 
   useEffect(() => {
-    if (!server || (player.profile && !hasName) || otherGame) return;
+    if (!server || (player.profile && !hasName) || otherGame || !wanted) return;
     // The same room and round while only the rules change; a new server gives a new room.
-    if (plan && plan.spec.players === players && plan.spec.mode === mode && plan.relay === server) return;
+    if (plan && plan.spec.players === count && plan.spec.mode === wanted && (plan.spec.hazard ?? null) === hazard && plan.relay === server) return;
     const keep = plan && plan.relay === server ? plan : null;
     let alive = true;
     void (async () => {
       try {
-        let next = await api.matchCreate({ players, mode, room: keep?.spec.room ?? null });
+        let next = await api.matchCreate({ players: count, mode: wanted, room: keep?.spec.room ?? null, hazard });
         for (let i = 0; keep && i < keep.spec.round; i++) next = await api.matchNextRound(next.code);
         if (alive) { setPlan(next); setErr(null); }
       } catch (e) {
@@ -171,11 +215,12 @@ function Create() {
     })();
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [players, mode, server, hasName, player.profile, otherGame]);
+  }, [count, wanted, hazard, server, hasName, player.profile, otherGame]);
 
   const remember = (patch: Partial<UiPrefs>) => { if (config) void api.setUiPrefs({ ...config.ui, ...patch }).then(setConfig).catch(() => {}); };
   const choosePlayers = (n: number) => { setPlayers(n); remember({ match_players: n }); };
   const chooseMode = (m: MatchModeId) => { setMode(m); remember({ match_mode: m }); };
+  const commitHazard = () => { if (hazardDraft != null) { setHazardWanted(hazardDraft); setHazardDraft(null); } };
   const start = async () => {
     if (!plan) return;
     setStarting(true);
@@ -207,7 +252,13 @@ function Create() {
     );
   }
   const spec = plan?.spec;
-  const untested = !MODES.find((m) => m.id === mode)?.verified;
+  // The mode shown as chosen: a remembered Salmon Run stays shown while the engine is asked.
+  const shown = wanted ?? mode;
+  const shift = shown === SALMON;
+  const untested = !MODES.find((m) => m.id === shown)?.verified;
+  const modes = MODES.filter((m) => m.id !== SALMON || salmonOffered(salmon) || (m.id === mode && salmon === undefined));
+  // The code shown is made with the rules on screen.
+  const ready = !!plan && !!wanted && plan.spec.mode === wanted;
   return (
     <div className="prematch">
       <div className="stack">
@@ -215,17 +266,19 @@ function Create() {
           <div className="field">
             <span className="field-label" id="pl-label">{t("mc.rules.players")}</span>
             <div className="chips" role="radiogroup" aria-labelledby="pl-label">
-              {[2, 3, 4, 5, 6, 7, 8].map((n) => (
-                <button key={n} role="radio" aria-checked={players === n} className={`chip chip-num ${players === n ? "chip-on" : ""}`} onClick={() => choosePlayers(n)}>{n}</button>
+              {choices.map((n) => (
+                <button key={n} role="radio" aria-checked={count === n} className={`chip chip-num ${count === n ? "chip-on" : ""}`} onClick={() => choosePlayers(n)}>{n}</button>
               ))}
             </div>
-            <p className="hint">{t("mc.rules.teams", { teams: plan?.rules.split("teams=")[1]?.split(",")[0] ?? "" })}</p>
+            {shift
+              ? <p className="hint">{t("mc.salmon.crew", { n: count })}</p>
+              : <p className="hint">{t("mc.rules.teams", { teams: plan?.rules.split("teams=")[1]?.split(",")[0] ?? "" })}</p>}
           </div>
           <div className="field" style={{ marginTop: "var(--sp-4)" }}>
             <span className="field-label" id="md-label">{t("mc.rules.mode")}</span>
             <div className="chips" role="radiogroup" aria-labelledby="md-label">
-              {MODES.map((m) => (
-                <button key={m.id} role="radio" aria-checked={mode === m.id} className={`chip ${mode === m.id ? "chip-on" : ""}`} onClick={() => chooseMode(m.id)}>
+              {modes.map((m) => (
+                <button key={m.id} role="radio" data-mode={m.id} aria-checked={shown === m.id} className={`chip ${shown === m.id ? "chip-on" : ""}`} onClick={() => chooseMode(m.id)}>
                   {t(`mode.${m.id}` as Key)}
                   {advanced && !m.verified && <span className="badge badge-hot">{t("mc.untested")}</span>}
                 </button>
@@ -233,6 +286,18 @@ function Create() {
             </div>
             {untested && <p className="hint warn-text">{t("mc.untested.hint")}</p>}
           </div>
+          {shift && hazard != null && (
+            <div className="field" style={{ marginTop: "var(--sp-4)" }}>
+              <label className="field-label" htmlFor="hazard">{t("mc.salmon.hazard")}</label>
+              <div className="row">
+                <input id="hazard" type="range" min={levels[0]} max={levels[levels.length - 1]} step={levels.length > 1 ? levels[1] - levels[0] : 1}
+                  value={hazardDraft ?? hazard} aria-valuetext={`${hazardDraft ?? hazard} %`}
+                  onChange={(e) => setHazardDraft(Number(e.target.value))} onPointerUp={commitHazard} onKeyUp={commitHazard} onBlur={commitHazard} />
+                <span className="mono" aria-hidden="true">{hazardDraft ?? hazard} %</span>
+              </div>
+              <p className="hint">{t("mc.salmon.hazard.hint")} {t("mc.salmon.stage")}</p>
+            </div>
+          )}
         </Card>
         <Card title={t("mc.server.title")}>
           <div className="row between">
@@ -262,7 +327,7 @@ function Create() {
               </div>
               <dl className="facts">
                 <dt>{t("mc.fact.host")}</dt><dd>{spec?.host}</dd>
-                <dt>{t("mc.fact.rules")}</dt><dd>{spec?.players} {t("mc.players")} · {t(`mode.${spec?.mode ?? "turf"}` as Key)} {untested && <Pill ok={null}>{t("mc.untested")}</Pill>}</dd>
+                <dt>{t("mc.fact.rules")}</dt><dd>{spec ? rulesText(spec, t) : ""} {untested && <Pill ok={null}>{t("mc.untested")}</Pill>}</dd>
                 {advanced && <><dt>{t("mc.fact.server")}</dt><dd className="mono">{plan.relay}{plan.relay_resolved ? ` → ${plan.relay_resolved}` : ""}</dd></>}
                 {advanced && <><dt>{t("mc.fact.id")}</dt><dd className="mono">{plan.match_id}</dd></>}
               </dl>
@@ -272,10 +337,10 @@ function Create() {
           )}
         </Card>
         {otherGame && <GameCheckNotice />}
-        <button className="btn btn-big start-btn" disabled={!plan || starting || otherGame} onClick={() => { play("confirm"); void start(); }}>
+        <button className="btn btn-big start-btn" disabled={!plan || !ready || starting || otherGame} onClick={() => { play("confirm"); void start(); }}>
           <IconPlay /> {starting ? t("mc.starting") : t("mc.start")}
         </button>
-        <p className="hint">{t("mc.start.hint", { n: players })}</p>
+        <p className="hint">{t("mc.start.hint", { n: count })}</p>
         <NoticeBar notice={err} />
       </div>
     </div>
@@ -288,7 +353,7 @@ function Join({ initial }: { initial: string }) {
   const { t } = useI18n();
   const { player, go, advanced } = useApp();
   const flow = useMatchFlow();
-  const errNotice = useErrorNotice();
+  const errNotice = useMatchErrorNotice("mc.salmon.update");
   const [text, setText] = useState(initial);
   const [plan, setPlan] = useState<MatchPlan | null>(null);
   const [bad, setBad] = useState<string | null>(null);
@@ -332,6 +397,9 @@ function Join({ initial }: { initial: string }) {
   };
   const spec = plan?.spec;
   const untested = spec ? spec.mode !== "turf" : false;
+  // A shift's code: the engine must run Salmon Run (asked only for such a code).
+  const salmon = useSalmonCaps(spec?.mode === SALMON);
+  const shiftBlock = joinBlock(spec?.mode, salmon);
   // A relay this launcher does not know (not a saved server's): the player confirms it before the game talks to it.
   const unknownRelay = !!plan && plan.relay_known === false;
   return (
@@ -356,7 +424,7 @@ function Join({ initial }: { initial: string }) {
           {plan && spec && (
             <dl className="facts">
               <dt>{t("mc.fact.host")}</dt><dd>{spec.host}</dd>
-              <dt>{t("mc.fact.rules")}</dt><dd>{spec.players} {t("mc.players")} · {t(`mode.${spec.mode}` as Key)} {untested && <Pill ok={null}>{t("mc.untested")}</Pill>}</dd>
+              <dt>{t("mc.fact.rules")}</dt><dd>{rulesText(spec, t)} {untested && <Pill ok={null}>{t("mc.untested")}</Pill>}</dd>
               {advanced && <><dt>{t("mc.fact.server")}</dt><dd className="mono">{plan.relay}{plan.relay_resolved ? ` → ${plan.relay_resolved}` : ""}</dd></>}
               {advanced && <><dt>{t("mc.fact.id")}</dt><dd className="mono">{plan.match_id}</dd></>}
               {spec.round > 0 && (<><dt>{t("mc.fact.round")}</dt><dd>{spec.round + 1}</dd></>)}
@@ -376,7 +444,9 @@ function Join({ initial }: { initial: string }) {
           <Card tone="warn"><p>{t("mc.needname")}</p><button className="btn" onClick={() => go("profile")}>{t("nav.locker")}</button></Card>
         )}
         {otherGame && <GameCheckNotice />}
-        <button className="btn btn-big start-btn" disabled={!plan || starting || !hasName || (unknownRelay && !trustRelay) || otherGame} onClick={() => { play("confirm"); void join(); }}>
+        {!otherGame && shiftBlock === "update" && <Card tone="warn"><p>{t("mc.salmon.update")}</p></Card>}
+        {!otherGame && shiftBlock === "checking" && <p className="hint">{t("mc.salmon.checking")}</p>}
+        <button className="btn btn-big start-btn" disabled={!plan || starting || !hasName || (unknownRelay && !trustRelay) || otherGame || shiftBlock !== null} onClick={() => { play("confirm"); void join(); }}>
           <IconJoin /> {starting ? t("mc.starting") : t("mc.join.go")}
         </button>
         <NoticeBar notice={err} />

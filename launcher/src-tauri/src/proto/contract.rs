@@ -101,7 +101,13 @@ pub struct GamePlan {
     /// 1.1.7: this player watches from the stands (`you.team: spectator`): no loadout, the launch is reported before
     /// the game starts.
     pub spectator: bool,
+    /// 1.1.16: a cooperative match (`rules.format` `coop`): one team against the game, a Salmon Run shift for the
+    /// engine. No loadout, no stands, no rounds in one game session.
+    pub coop: bool,
 }
+
+/// 1.1.16: `rules.format` of a cooperative match (`api.md`, "Cooperative matches"); absent in a match of two teams.
+pub const FORMAT_COOP: &str = "coop";
 
 /// One slot's loadout constraint (`match-contract-2.md` 5); ids are game identifiers, compared as text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -268,6 +274,20 @@ pub fn plan(m: &Value, caps: &crate::proto::engine::Caps) -> Result<GamePlan, Re
         return Err(incompatible(format!("match contract {gid} version {gver}: this launcher and its engine run {CONTRACT_ID} {}", have.join(", "))));
     }
     let version = gver as u32;
+    // 1.1.16: a cooperative match (`rules.format` `coop`) is one team against the game, which this launcher plays as a
+    // Salmon Run shift when its engine drives one ([`crate::proto::engine::Caps::coop`]), under contract 2: every
+    // participant gets the rules. A format this launcher does not know is refused (an open enum).
+    let coop = match m.pointer("/rules/format") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(f)) if f == FORMAT_COOP => {
+            let k = caps.coop.as_ref().ok_or_else(|| incompatible("a cooperative match: this engine cannot run one (its list has no salmon member that says supported)"))?;
+            if version < 2 {
+                return Err(incompatible("a cooperative match needs match contract version 2 (every participant gets the rules)"));
+            }
+            Some(k)
+        }
+        Some(other) => return Err(incompatible(format!("rules.format {other}: this launcher runs matches of two teams and cooperative matches ({FORMAT_COOP})"))),
+    };
     let gs = |k: &str| g.get(k).and_then(Value::as_str);
     let match_id = if version >= 2 {
         gs("match_id").filter(|x| any_id(x, 64)).ok_or_else(|| refuse("game.match_id: 1 to 64 of A-Z a-z 0-9 - _"))?
@@ -283,11 +303,21 @@ pub fn plan(m: &Value, caps: &crate::proto::engine::Caps) -> Result<GamePlan, Re
     // 1.1.7: `players` counts the spectators too (at most the engine's places).
     let spectator = s("/you/team") == Some("spectator") || s("/you/seat") == Some("spectator");
     let watchers = m.get("spectators").and_then(Value::as_array).map(|a| a.iter().filter(|w| w.get("left").and_then(Value::as_bool) != Some(true)).count() as u64).unwrap_or(0).max(u64::from(spectator));
+    if coop.is_some() && watchers > 0 {
+        return Err(incompatible("a cooperative match has no stands: this engine seats no spectator in a Salmon Run shift"));
+    }
     if watchers > caps.spectator_max {
         return Err(incompatible(format!("the match has {watchers} spectator(s): this engine has {} place(s) for spectators", caps.spectator_max)));
     }
-    let max = caps.max_players.min(MAX_PLAYERS) + watchers;
-    let players = g.get("players").and_then(Value::as_u64).filter(|n| (2..=max).contains(n)).ok_or_else(|| incompatible(format!("game.players: 2 to {max} (this engine's limit)")))?;
+    let (min, max) = match coop {
+        Some(k) => (k.players_min.max(2), k.players_max.min(MAX_PLAYERS)),
+        None => (2, caps.max_players.min(MAX_PLAYERS) + watchers),
+    };
+    let players = g.get("players").and_then(Value::as_u64).filter(|n| (min..=max).contains(n)).ok_or_else(|| incompatible(format!("game.players: {min} to {max} (this engine's limit)")))?;
+    // One team of every player, no second one (`rules.teams` `[n, 0]`).
+    if coop.is_some() && m.pointer("/rules/teams").and_then(Value::as_array).is_none_or(|t| t.len() != 2 || t[0].as_u64() != Some(players) || t[1].as_u64() != Some(0)) {
+        return Err(refuse(format!("rules.teams of a cooperative match of {players} players: [{players}, 0]")));
+    }
     let rules = gs("rules").ok_or_else(|| refuse("game.rules missing"))?;
     if rules.is_empty() || rules.len() > MAX_RULES_BYTES || rules.chars().any(crate::util::unsafe_char) {
         return Err(refuse("game.rules: 1 to 1024 bytes without control characters"));
@@ -305,28 +335,42 @@ pub fn plan(m: &Value, caps: &crate::proto::engine::Caps) -> Result<GamePlan, Re
     };
     let member_name = s("/you/member_name").filter(|x| valid_member_name(x)).ok_or_else(|| refuse("you.member_name is not a valid member name"))?.to_string();
     let mode = s("/rules/mode").unwrap_or("").to_string();
-    if !caps.modes.contains(&mode) {
-        return Err(incompatible(format!("mode {mode:?} is not one this engine can play ({})", caps.modes.join(", "))));
+    match coop {
+        // The cooperative mode, and only in a cooperative match: a match of two teams in it is refused like any mode the
+        // engine cannot play in such a match.
+        Some(k) if mode != k.mode => return Err(incompatible(format!("mode {mode:?} is not the cooperative match this engine runs ({})", k.mode))),
+        None if !caps.modes.contains(&mode) => return Err(incompatible(format!("mode {mode:?} is not one this engine can play in a match of two teams ({})", caps.modes.join(", ")))),
+        _ => {}
     }
     let stage_set = !m.pointer("/rules/stage").is_none_or(Value::is_null);
     if stage_set && version < 2 {
         return Err(refuse("this game build cannot be told a stage (contract version 1): rules.stage must be null"));
     }
-    if stage_set && role == Role::Host && !caps.rule_keys.iter().any(|k| k == "stage") {
+    // A shift's stage is its rule key `stage` (`engine/docs/auto-match.md`, "Salmon Run"), whatever the list says of the
+    // battles' stages.
+    if stage_set && coop.is_none() && role == Role::Host && !caps.rule_keys.iter().any(|k| k == "stage") {
         return Err(incompatible("this engine cannot be told a stage (rule key stage)"));
     }
     let team = s("/you/team").unwrap_or("");
+    if coop.is_some() && team != "alpha" {
+        return Err(refuse(format!("you.team {team:?}: every player of a cooperative match is in alpha")));
+    }
     // A spectator plays nothing: no loadout is ever imposed on it.
     let constraints = if spectator { Vec::new() } else { loadout_for(m, &member_name, team) };
+    // 1.1.16: the game hands out a shift's weapons itself, so a loadout cannot apply to one (nor may a server impose one).
+    if coop.is_some() && !constraints.is_empty() {
+        return Err(Refusal { code: ERR_LOADOUT, reason: "a cooperative match takes no loadout: the game hands out the weapons of a Salmon Run shift (rules.loadout)".into() });
+    }
     if let Some((slot, _)) = constraints.iter().find(|(slot, _)| !caps.loadout.iter().any(|k| slot == k || slot.starts_with(&format!("{k}.")))) {
         return Err(Refusal { code: ERR_LOADOUT, reason: format!("this launcher and its engine cannot apply a {slot} constraint (rules.loadout)") });
     }
     if role == Role::Join && host_name == member_name {
         return Err(refuse("a guest cannot be the host"));
     }
-    let keep_open = version >= 2 && g.get("keep_open").and_then(Value::as_bool) == Some(true) && caps.rounds;
+    // A cooperative match is one game: the protocol gives it no series, so no round of it continues in the open game.
+    let keep_open = version >= 2 && coop.is_none() && g.get("keep_open").and_then(Value::as_bool) == Some(true) && caps.rounds;
     let continue_from = if version >= 2 { gs("continue_from").filter(|x| any_id(x, 64)).map(str::to_string) } else { None };
-    Ok(GamePlan { id, match_id, role, member_name, relay_host: relay_host.to_ascii_lowercase(), relay_port, room, players, rules: rules.to_string(), host_name, timeouts, mode, version, keep_open, continue_from, loadout: constraints, spectator })
+    Ok(GamePlan { id, match_id, role, member_name, relay_host: relay_host.to_ascii_lowercase(), relay_port, room, players, rules: rules.to_string(), host_name, timeouts, mode, version, keep_open, continue_from, loadout: constraints, spectator, coop: coop.is_some() })
 }
 
 /// Where the game writes: a folder of the launcher's own, one per game session (one match in version 1). In version 2
@@ -559,6 +603,7 @@ mod tests {
             stage_list: "host_save".into(),
             gear_abilities: false,
             main_abilities: false,
+            coop: None,
         }
     }
 
@@ -745,6 +790,110 @@ mod tests {
         m["rules"]["mode"] = json!("zones");
         assert!(plan(&m, MODES).is_ok());
         assert!(plan(&m, &["turf"]).is_err());
+    }
+
+    /// An engine whose list drives a Salmon Run shift (neutral ids only).
+    fn shift_caps(supported: bool) -> crate::proto::engine::Caps {
+        let modes: Vec<Value> = MODES.iter().map(|k| json!({"key": k})).collect();
+        let listing = json!({"format": "splat3-match-options", "version": 1, "modes": modes, "result": {"version": 2},
+            "stages": [{"stage": 1, "scene": "S1", "label": "Stage one", "in_stage_lists": true}],
+            "salmon": {"key": "salmon", "supported": supported, "players_min": 2, "players_max": 4, "hazard": {"min": 5, "max": 200, "step": 5}}});
+        let info = crate::proto::engine::EngineInfo { fingerprint: "f".into(), options: Some(listing), ..Default::default() };
+        crate::proto::engine::caps(Some(&info))
+    }
+
+    /// A cooperative match of protocol 1.1.16 as the reference server sends it (`api.md`, "The match"): three players,
+    /// all in alpha, contract 2, the rules without `teams=`, a difficulty level.
+    fn coop_match(role: &str) -> Value {
+        let me = if role == "host" { ("u_a", "Camille") } else { ("u_b", "Lou") };
+        json!({
+            "id": "m_coop1", "state": "ready", "origin": {"kind": "room", "room_id": "r_1"},
+            "rules": {"format": "coop", "teams": [3, 0], "mode": "salmon", "stage": null, "difficulty": 100, "options": {},
+                      "rated": false, "ladder": null, "season": null, "result_policy": "standard"},
+            "participants": [
+                {"user": {"id": "u_a"}, "member_name": "Camille", "team": "alpha", "role": "host"},
+                {"user": {"id": "u_b"}, "member_name": "Lou", "team": "alpha", "role": "join"},
+                {"user": {"id": "u_c"}, "member_name": "Noa", "team": "alpha", "role": "join"}],
+            "you": {"user_id": me.0, "member_name": me.1, "team": "alpha", "role": role},
+            "game": {"contract": {"id": "lan-auto-match", "version": 2}, "match_id": "m_coop1",
+                     "relay": {"host": "relay.example.org", "port": 47313, "room": "K7Q2MXA9PL4DZB3W8R6TNY5HCF"},
+                     "players": 3, "rules": "mode=salmon,players=3,hazard=100", "host_name": "Camille", "timeouts": null}
+        })
+    }
+
+    /// 1.1.16: a cooperative match runs as a Salmon Run shift: the rules verbatim to the host and to every guest (no
+    /// `teams=`, the engine refuses one), no loadout, no stands, the game closes after it.
+    #[test]
+    fn a_cooperative_match_is_a_shift_with_the_rules_for_everyone() {
+        let caps = shift_caps(true);
+        let d = Path::new(r"C:\d");
+        for role in ["host", "join"] {
+            let p = super::plan(&coop_match(role), &caps).unwrap_or_else(|e| panic!("{role}: {e:?}"));
+            assert!(p.coop && !p.spectator && p.loadout.is_empty() && !p.keep_open, "{p:?}");
+            assert_eq!((p.mode.as_str(), p.players, p.version), ("salmon", 3, 2));
+            let env = build_env(&MatchVars::default(), &p, Ipv4Addr::new(127, 0, 0, 1), &paths(d, &p)).unwrap();
+            assert_eq!(get(&env, "SPLAT3_MATCH_RULES"), Some("mode=salmon,players=3,hazard=100"), "{role}: verbatim, guests too");
+            assert_eq!(get(&env, "SPLAT3_MATCH"), Some(role));
+            assert_eq!(get(&env, "SPLAT3_MATCH_EXIT"), Some("1"));
+            assert_eq!(get(&env, "SPLAT3_MATCH_ID"), Some("m_coop1"));
+            assert!(get(&env, "SPLAT3_MATCH_LOADOUT").is_none() && get(&env, "SPLAT3_MATCH_CMD").is_none());
+            assert_eq!(get(&env, "SPLAT3_MATCH_HOST"), if role == "join" { Some("Camille") } else { None });
+        }
+        // A chosen stage goes to the game as the server wrote it (the shift's rule key, whatever the battles' list).
+        let mut m = coop_match("host");
+        m["rules"]["stage"] = json!("Coop_Test");
+        m["game"]["rules"] = json!("mode=salmon,players=3,stage=Coop_Test");
+        let mut no_stage_key = caps.clone();
+        no_stage_key.rule_keys.retain(|k| k != "stage");
+        assert_eq!(super::plan(&m, &no_stage_key).unwrap().rules, "mode=salmon,players=3,stage=Coop_Test");
+        // Rounds in one game session are not used for it, whatever the match says.
+        m["game"]["keep_open"] = json!(true);
+        let mut rounds = caps.clone();
+        rounds.rounds = true;
+        assert!(!super::plan(&m, &rounds).unwrap().keep_open);
+    }
+
+    /// 1.1.16: what a cooperative match needs, refused with the protocol's codes; and Salmon Run stays out of the
+    /// matches of two teams.
+    #[test]
+    fn a_cooperative_match_the_engine_cannot_run_is_refused() {
+        let caps = shift_caps(true);
+        let refused = |f: &dyn Fn(&mut Value), c: &crate::proto::engine::Caps| {
+            let mut m = coop_match("join");
+            f(&mut m);
+            super::plan(&m, c).unwrap_err()
+        };
+        // An engine without the shift (an older one, or a game build whose offsets it lacks), or contract 1.
+        assert_eq!(refused(&|_| {}, &shift_caps(false)).code, ERR_INCOMPATIBLE);
+        assert_eq!(refused(&|_| {}, &v2()).code, ERR_INCOMPATIBLE);
+        assert_eq!(refused(&|m| m["game"]["contract"]["version"] = json!(1), &caps).code, ERR_INCOMPATIBLE);
+        // A format this launcher does not know (an open enum).
+        let e = refused(&|m| m["rules"]["format"] = json!("raid"), &caps);
+        assert!(e.code == ERR_INCOMPATIBLE && e.reason.contains("raid"), "{e:?}");
+        // Another mode, more players than a shift has, a second team, a spectator, a loadout.
+        assert_eq!(refused(&|m| m["rules"]["mode"] = json!("turf"), &caps).code, ERR_INCOMPATIBLE);
+        assert_eq!(refused(&|m| { m["game"]["players"] = json!(5); m["rules"]["teams"] = json!([5, 0]); }, &caps).code, ERR_INCOMPATIBLE);
+        assert_eq!(refused(&|m| m["rules"]["teams"] = json!([2, 1]), &caps).code, ERR_RULES);
+        assert_eq!(refused(&|m| m["rules"]["teams"] = json!([4, 0]), &caps).code, ERR_RULES, "[n, 0] with n the players");
+        assert_eq!(refused(&|m| m["you"]["team"] = json!("bravo"), &caps).code, ERR_RULES);
+        assert_eq!(refused(&|m| m["spectators"] = json!([{"user": {"id": "u_x"}, "member_name": "Zed", "left": false}]), &caps).code, ERR_INCOMPATIBLE);
+        let mut watching = caps.clone();
+        watching.spectator_max = 2;
+        assert_eq!(refused(&|m| { m["you"]["team"] = json!("spectator"); m["you"]["seat"] = json!("spectator"); }, &watching).code, ERR_INCOMPATIBLE);
+        let mut lo = caps.clone();
+        lo.loadout = vec!["weapon".into()];
+        assert_eq!(refused(&|m| m["rules"]["loadout"] = json!({"all": {"weapon": {"fixed": "1"}}}), &lo).code, ERR_LOADOUT);
+        // Salmon Run without `rules.format: coop`: not a mode of the matches of two teams.
+        let mut m = example2("host");
+        assert!(super::plan(&m, &caps).is_ok());
+        m["rules"]["mode"] = json!("salmon");
+        assert_eq!(super::plan(&m, &caps).unwrap_err().code, ERR_INCOMPATIBLE);
+        m["rules"]["teams"] = json!([3, 0]);
+        assert_eq!(super::plan(&m, &caps).unwrap_err().code, ERR_INCOMPATIBLE, "teams [n, 0] alone do not make one");
+        // `format` null is a match of two teams.
+        let mut m = example2("host");
+        m["rules"]["format"] = Value::Null;
+        assert!(!super::plan(&m, &caps).unwrap().coop);
     }
 
     #[test]

@@ -1515,6 +1515,40 @@ fn current_game_only(state: &AppState) -> AppResult<()> {
     }
 }
 
+/// The message of the validation error on the field `code` that a Salmon Run match gets when the installed game cannot
+/// run a shift: the private match's pages show their "update the game" notice for it.
+pub const SALMON_UNSUPPORTED: &str = "salmon_unsupported";
+
+/// A Salmon Run shift is played with a game whose engine drives one: its list's `salmon.supported`
+/// (`proto::engine::salmon_caps`). The pages offer the mode, and let a guest join a shift, only then; the commands that
+/// make and start a match refuse one too, so that a game that cannot run it (an older build stops such a match at once
+/// with `bad-settings`) never starts it. The engine is the one the pages read (`proto_engine`): its cached list while
+/// the executable is the one the list was read from, else listed again now (a game updated or replaced since). Without
+/// an executable nothing is refused here: the launch reports the missing game. The test itself is the one a community
+/// server's cooperative match is checked with (`proto::engine::runs_salmon`, `Caps::coop`).
+fn salmon_runs(data_dir: &Path, root: Option<&Path>, ui_lang: &str, spec: &matchcode::MatchSpec) -> AppResult<()> {
+    if !spec.is_salmon() {
+        return Ok(());
+    }
+    let Some(root) = root else { return Ok(()) };
+    let exe = install::exe_path(root);
+    if !exe.is_file() {
+        return Ok(());
+    }
+    let cwd = install::userdata_dir(root);
+    let _ = std::fs::create_dir_all(&cwd);
+    let info = crate::proto::engine::engine_info_in(data_dir, &exe, &cwd, Some(crate::proto::engine::list_lang(ui_lang)));
+    if crate::proto::engine::runs_salmon(Some(&info)) {
+        Ok(())
+    } else {
+        Err(AppError::Validation(vec![FieldError { key: "code".into(), message: SALMON_UNSUPPORTED.into() }]))
+    }
+}
+
+fn salmon_runs_here(state: &AppState, spec: &matchcode::MatchSpec) -> AppResult<()> {
+    salmon_runs(&state.data_dir, state.root().ok().as_deref(), &state.cfg().language, spec)
+}
+
 fn plan_of(state: &AppState, spec: matchcode::MatchSpec) -> AppResult<MatchPlan> {
     let code = matchcode::encode(&spec).map_err(code_error)?;
     let own = profile::load_profile(&state.data_dir).name == spec.host;
@@ -1595,6 +1629,9 @@ pub struct MatchCreate {
     /// Keep this room (changing the rules of a match already announced); else a fresh one.
     #[serde(default)]
     pub room: Option<String>,
+    /// A Salmon Run shift's hazard level in percent (`mode` `salmon`); none: the room's own.
+    #[serde(default)]
+    pub hazard: Option<u8>,
 }
 
 /// The relay of private matches: the selected community server's (else the first one's), else the default match
@@ -1621,13 +1658,17 @@ pub fn match_create(state: St, request: MatchCreate) -> AppResult<MatchPlan> {
     let (relay_host, ip, port) = match_relay(&state)?;
     let name = profile::load_profile(&state.data_dir).name.trim().to_string();
     let named = relay_host.is_some();
-    let spec = matchcode::MatchSpec { relay_host, relay_ip: ip, relay_port: port, room: request.room.unwrap_or_else(lan::generate_room_code), round: 0, host: name, players: request.players, mode: request.mode };
+    let spec = matchcode::MatchSpec { relay_host, relay_ip: ip, relay_port: port, room: request.room.unwrap_or_else(lan::generate_room_code), round: 0, host: name, players: request.players, mode: request.mode, hazard: request.hazard };
+    salmon_runs_here(&state, &spec)?;
     let mut plan = plan_of(&state, spec)?;
     plan.relay_resolved = named.then(|| ip.to_string());
     Ok(plan)
 }
 
-/// Decodes a pasted code. The error is a validation error on the field `code`.
+/// Decodes a pasted code. The error is a validation error on the field `code`. A Salmon Run shift's code is decoded
+/// whatever the installed game (no engine is asked here: this command runs on the window's thread): the Join page shows
+/// the match with its "update the game" notice when the engine cannot run it, and `match_start` refuses it
+/// ([`salmon_runs`]).
 #[tauri::command]
 pub fn match_parse(state: St, code: String) -> AppResult<MatchPlan> {
     with_lookup(plan_of(&state, matchcode::decode(&code).map_err(code_error)?)?)
@@ -1685,6 +1726,7 @@ pub struct MatchStart {
 pub fn match_start(app: AppHandle, state: St, request: MatchStart) -> AppResult<MatchRun> {
     current_game_only(&state)?;
     let mut spec = matchcode::decode(&request.code).map_err(code_error)?;
+    salmon_runs_here(&state, &spec)?;
     // A code from another player chooses the relay the game talks to: never an address a relay
     // cannot have, and an unknown relay only once the player confirmed it.
     check_relay_address(&spec)?;
@@ -2370,7 +2412,7 @@ mod tests {
             let ip = Ipv4Addr::new(ip.0, ip.1, ip.2, ip.3);
             assert_eq!(relay_refused(ip, port), None, "{ip}:{port}");
         }
-        let spec = |ip: Ipv4Addr, port: u16, host: Option<&str>| matchcode::MatchSpec { relay_host: host.map(str::to_string), relay_ip: ip, relay_port: port, room: "A".repeat(24), round: 0, host: "Ana".into(), players: 2, mode: "turf".into() };
+        let spec = |ip: Ipv4Addr, port: u16, host: Option<&str>| matchcode::MatchSpec { relay_host: host.map(str::to_string), relay_ip: ip, relay_port: port, room: "A".repeat(24), round: 0, host: "Ana".into(), players: 2, mode: "turf".into(), hazard: None };
         let e = check_relay_address(&spec(Ipv4Addr::new(239, 255, 255, 250), 47313, None)).unwrap_err();
         assert!(matches!(e, AppError::Validation(ref f) if f[0].message.starts_with("relay_address:")));
         // A named relay without an address is checked once resolved, at the start.
@@ -2546,6 +2588,72 @@ mod tests {
         assert_eq!(msg(match_server(&cfg).unwrap_err()), "match_server=empty");
         cfg.match_server = "10.1.2.3:4000".into();
         assert_eq!(match_server(&cfg).unwrap(), ("10.1.2.3".parse().unwrap(), 4000));
+    }
+
+    /// `match_create` and `match_start` refuse a Salmon Run shift unless the installed game's engine drives one.
+    #[test]
+    fn a_salmon_run_match_needs_a_game_whose_engine_drives_a_shift() {
+        use crate::proto::engine::{self, EngineInfo};
+        let base = std::env::temp_dir().join(format!("s3l-salmon-gate-{}", util::random_hex(4)));
+        let root = base.join("game");
+        let exe = install::exe_path(&root);
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"not a program").unwrap();
+        let s = state("salmon-gate", LauncherConfig { root: Some(root.display().to_string()), language: "en".into(), ..Default::default() });
+        let shift = matchcode::MatchSpec {
+            relay_host: None,
+            relay_ip: "203.0.113.7".parse().unwrap(),
+            relay_port: 47313,
+            room: "ABCDEFGHJKLMNPQRSTUVWXYZ".into(),
+            round: 0,
+            host: "Kay".into(),
+            players: 2,
+            mode: matchcode::SALMON.into(),
+            hazard: Some(10),
+        };
+        let battle = matchcode::MatchSpec { mode: "turf".into(), hazard: None, ..shift.clone() };
+        // The engine's list as `proto_engine` caches it: neutral ids, with or without the `salmon` member.
+        let list = |salmon: Option<bool>| {
+            let mut o = serde_json::json!({"format": engine::FORMAT, "version": 1, "modes": [{"key": "turf", "label": "Mode A"}], "stages": []});
+            if let Some(supported) = salmon {
+                o["salmon"] = serde_json::json!({"key": "salmon", "supported": supported, "players_min": 2, "players_max": 4,
+                    "hazard": {"key": "hazard", "min": 5, "max": 200, "step": 5}});
+            }
+            o
+        };
+        let cache = |fingerprint: &str, o: serde_json::Value| {
+            engine::save_cache(&s.data_dir, &EngineInfo { fingerprint: fingerprint.into(), options: Some(o), room_stages: None, note: None, lang: Some(engine::list_lang("en").into()) })
+        };
+        let refused = |r: AppResult<()>| matches!(r, Err(AppError::Validation(v)) if v[0].key == "code" && v[0].message == SALMON_UNSUPPORTED);
+        let fp = engine::fingerprint(&exe).unwrap();
+
+        // Supported: the cached list of this very executable (the executable is not run: it could not be).
+        cache(&fp, list(Some(true)));
+        assert!(salmon_runs_here(&s, &shift).is_ok());
+        // Unsupported: an engine without the member (an older game), or one that says it cannot (a build it lacks the
+        // offsets of). A private battle is never refused for it.
+        for unsupported in [list(None), list(Some(false))] {
+            cache(&fp, unsupported);
+            assert!(refused(salmon_runs_here(&s, &shift)));
+            assert!(salmon_runs_here(&s, &battle).is_ok());
+        }
+        // A stale cache is not believed: a list that said "supported" for another executable (the game was replaced
+        // since) is read again from this one, which cannot answer here: refused, and the cache now names this one.
+        cache("exe-0-0", list(Some(true)));
+        assert!(refused(salmon_runs_here(&s, &shift)));
+        let now = engine::load_cache(&s.data_dir).unwrap();
+        assert_eq!(now.fingerprint, fp);
+        assert!(now.options.is_none() && now.note.is_some(), "{now:?}");
+        // The other way round: an older executable's list without the member is not kept for a new executable either.
+        cache("exe-0-0", list(None));
+        let _ = salmon_runs_here(&s, &shift);
+        assert_eq!(engine::load_cache(&s.data_dir).unwrap().fingerprint, fp, "listed again for the executable now in place");
+        // No game: not refused here (the launch says the game is missing), and no root at all neither.
+        std::fs::remove_file(&exe).unwrap();
+        assert!(salmon_runs_here(&s, &shift).is_ok());
+        assert!(salmon_runs(&s.data_dir, None, "en", &shift).is_ok());
+        std::fs::remove_dir_all(&base).unwrap();
+        std::fs::remove_dir_all(&s.data_dir).unwrap();
     }
 
     #[test]

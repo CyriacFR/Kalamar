@@ -94,6 +94,87 @@ fn listed_engine(stages: &[&str]) -> super::engine::EngineInfo {
     }
 }
 
+/// 1.1.16: a made-up engine list that drives a Salmon Run shift (`salmon.supported`), with contract 2; `supported`
+/// false is an engine that lists the member but cannot run one.
+fn shift_engine(supported: bool) -> super::engine::EngineInfo {
+    let mut e = listed_engine(&["Stage_Test"]);
+    if let Some(o) = e.options.as_mut() {
+        o["salmon"] = json!({"key": "salmon", "supported": supported, "players_min": 2, "players_max": 4, "verified_players_max": 2,
+            "teams": false, "spectators": false, "stage_random": true, "hazard": {"key": "hazard", "unit": "percent", "min": 5, "max": 200, "step": 5},
+            "rounds": true, "result": {"version": 2, "mode": "salmon", "outcomes": ["cleared", "failed", "aborted"]}, "stages": []});
+    }
+    e
+}
+
+/// The record a game writes for a cooperative match (`match-contract-2.md` 8): every player's game the same but for
+/// `role`, `self` and the host's own members. `KALAMAR_TEST_COOP_SAMPLES=<host file>;<guest file>`: two result files a
+/// real shift wrote (host and guest), taken as they are but for what the server checks against this match (its id, the
+/// role, the member names in the order of the host's file, the difficulty level and stage the match set); else a
+/// made-up record of the same shape.
+fn coop_record(m: &Value, id: &str, role: &str, me: &str) -> Value {
+    let parts: Vec<String> = m["participants"].as_array().into_iter().flatten().filter_map(|p| p["member_name"].as_str().map(str::to_string)).collect();
+    let host = m["game"]["host_name"].as_str().unwrap_or_default().to_string();
+    // The host first, then the others in the match's order (the order a host's record lists them in).
+    let names: Vec<String> = std::iter::once(host.clone()).chain(parts.iter().filter(|n| **n != host).cloned()).collect();
+    let samples = std::env::var("KALAMAR_TEST_COOP_SAMPLES").ok().filter(|s| !s.trim().is_empty());
+    let mut r = match samples.as_deref().map(|s| s.split(';').map(|f| serde_json::from_str::<Value>(&std::fs::read_to_string(f.trim()).unwrap()).unwrap()).collect::<Vec<_>>()) {
+        Some(files) if files.len() == 2 && files[0]["players"].as_array().is_some_and(|p| p.len() == names.len()) => {
+            // The real names of the host's file, mapped to this match's members.
+            let map: Vec<(String, String)> = files[0]["players"].as_array().unwrap().iter().zip(&names).map(|(p, n)| (p["name"].as_str().unwrap_or_default().to_string(), n.clone())).collect();
+            let mut r = files[if role == "host" { 0 } else { 1 }].clone();
+            for p in r["players"].as_array_mut().unwrap() {
+                let real = p["name"].as_str().unwrap_or_default().to_string();
+                p["name"] = json!(map.iter().find(|(a, _)| *a == real).map(|(_, b)| b.clone()).unwrap_or(real));
+            }
+            r
+        }
+        _ => {
+            let players: Vec<Value> = names
+                .iter()
+                .enumerate()
+                .map(|(i, n)| json!({"name": n, "self": false, "golden_eggs": 9 - i, "golden_egg_assists": i % 2, "power_eggs": 310 - 40 * i, "defeated": 12 + i,
+                    "rescued_num": (i + 1) % 3, "rescuee_num": i % 2, "special": 20010 + i, "disconnected": false, "weapons": [100 + i, 200 + i, 300 + i]}))
+                .collect();
+            json!({"version": 2, "seat": "player", "seat_asked": "player", "round": 1, "mode": m["rules"]["mode"], "outcome": "cleared",
+                "result_code": 2, "result_name": "Cleared", "stage_id": 7, "stage_scene": "Coop_Test", "hazard": 100, "end_utc": 1_794_346_807,
+                "waves_reached": 3, "waves": [
+                    {"wave": 1, "water_level": 1, "event": 0, "quota": 11, "delivered": 14, "golden_eggs_appeared": 20, "result_code": 1, "result_name": "Wave"},
+                    {"wave": 2, "water_level": 1, "event": 0, "quota": 13, "delivered": 15, "golden_eggs_appeared": 22, "result_code": 1, "result_name": "Wave"},
+                    {"wave": 3, "water_level": 2, "event": 1, "quota": 15, "delivered": 16, "golden_eggs_appeared": 24, "result_code": 2, "result_name": "Cleared"}],
+                "players": players, "members_at_start": names.len() - 1, "members_at_end": names.len() - 1,
+                "t0_unix": 1_794_346_600.5, "timeline_s": [["lobby loading", 7.6], ["shift record", 149.8]]})
+        }
+    };
+    r["match_id"] = json!(id);
+    r["role"] = json!(role);
+    for p in r["players"].as_array_mut().unwrap() {
+        p["self"] = json!(p["name"] == me);
+    }
+    if let Some(d) = m["rules"]["difficulty"].as_i64() {
+        r["hazard"] = json!(d);
+    }
+    if let Some(s) = m["rules"]["stage"].as_str() {
+        r["stage_scene"] = json!(s);
+    }
+    if role == "host" {
+        r["settings_ok"] = json!(true);
+        r["requested"] = json!({"mode": m["rules"]["mode"], "stage": m["rules"]["stage"].as_str().unwrap_or("random"), "hazard": r["hazard"]});
+    } else if let Some(o) = r.as_object_mut() {
+        o.remove("settings_ok");
+        o.remove("requested");
+        o.remove("room");
+    }
+    r
+}
+
+/// Where an integration run keeps what it saw (`KALAMAR_TEST_EVIDENCE`, a folder): the server's objects as JSON.
+fn keep(what: &str, v: &Value) {
+    if let Some(d) = std::env::var("KALAMAR_TEST_EVIDENCE").ok().filter(|s| !s.trim().is_empty()) {
+        let _ = std::fs::create_dir_all(&d);
+        let _ = std::fs::write(std::path::Path::new(&d).join(format!("{what}.json")), serde_json::to_string_pretty(v).unwrap_or_default());
+    }
+}
+
 struct FakeHost(Arc<FakeGame>);
 
 fn var(env: &[(String, String)], k: &str) -> String {
@@ -138,6 +219,14 @@ impl GameHost for FakeHost {
                 std::thread::sleep(Duration::from_millis(50));
             };
             let parts = m["participants"].as_array().cloned().unwrap_or_default();
+            // 1.1.16: a cooperative match's game writes a shift's record.
+            if m.pointer("/rules/format") == Some(&json!("coop")) {
+                set("results");
+                write_atomic(&result, &serde_json::to_string_pretty(&coop_record(&m, &id, &role, &me)).unwrap());
+                set("finished");
+                *g.run.lock().unwrap() = GameRun { running: false, exited: true, exit_code: Some(0), stopped_by_user: false };
+                return;
+            }
             let players: Vec<Value> = parts
                 .iter()
                 .enumerate()
@@ -312,9 +401,14 @@ impl Launcher {
 
     /// A launcher whose fake game lists these stages (so that the server can draft them).
     async fn with_stages(tag: &str, stages: &[&str]) -> Launcher {
+        Launcher::with_engine(tag, listed_engine(stages)).await
+    }
+
+    /// A launcher whose fake game has this engine list.
+    async fn with_engine(tag: &str, info: super::engine::EngineInfo) -> Launcher {
         let dir = tmp(tag);
         let col = Arc::new(Collector::default());
-        let game = Arc::new(FakeGame { col: col.clone(), env: Mutex::new(None), run: Arc::new(Mutex::new(GameRun::default())), crash: false, listed: Some(listed_engine(stages)) });
+        let game = Arc::new(FakeGame { col: col.clone(), env: Mutex::new(None), run: Arc::new(Mutex::new(GameRun::default())), crash: false, listed: Some(info) });
         let hub = Hub::new(dir.clone(), col.clone(), Arc::new(FakeHost(game.clone())), Arc::new(crate::servers::SystemResolver));
         Launcher::finish(dir, hub, col, game, None).await
     }
@@ -1112,5 +1206,219 @@ fn several_relays_are_measured_and_a_reload_reaches_the_launcher() {
             assert!(Instant::now() < end, "the launcher did not read the new meta");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+    });
+}
+
+/// 1.1.16: the server's meta offers cooperative matches (`features` `coop`, `rooms.coop`); else the test is skipped.
+async fn coop_offered(l: &Launcher) -> Option<Value> {
+    let (meta, check) = l.conn().client.cached_meta()?;
+    (check.features.iter().any(|f| f == "coop") && meta["rooms"]["coop"].is_object()).then_some(meta)
+}
+
+/// Waits for this launcher's runner to be done with the match (`done` or `failed`).
+async fn runner_end(l: &Launcher, mid: &str) -> Value {
+    l.col.wait("the runner's end", 60, |c, v| c == "proto-runner" && v["match_id"] == mid && (v["phase"] == "done" || v["phase"] == "failed" || v["phase"] == "refused")).await
+}
+
+/// 1.1.16, a cooperative room end to end with two launchers whose engine drives a Salmon Run shift: the declaration
+/// (`launcher.coop`, the mode), the room of one team, the match checked by `contract::plan` and given to both games with
+/// the rules verbatim, both result files uploaded, `outcome.coop`, the history and the statistics. A launcher whose game
+/// cannot run one is refused the room with `launcher:coop`. The server needs `[rooms.coop]` with the mode `salmon`.
+#[test]
+#[ignore]
+fn a_cooperative_room_plays_one_shift_to_the_end() {
+    if host().is_none() {
+        return eprintln!("KALAMAR_TEST_HOST is not set: skipped");
+    }
+    rt().block_on(async {
+        let a = Launcher::with_engine("coop-a", shift_engine(true)).await;
+        let b = Launcher::with_engine("coop-b", shift_engine(true)).await;
+        let old = Launcher::with_engine("coop-old", shift_engine(false)).await;
+        let ida = a.login_guest("Camille").await["id"].as_str().unwrap().to_string();
+        b.login_guest("Lou").await;
+        let id_old = old.login_guest("Oldie").await["id"].as_str().unwrap().to_string();
+        let Some(meta) = coop_offered(&a).await else { return eprintln!("the server offers no cooperative rooms: skipped") };
+        keep("meta-rooms-coop", &meta["rooms"]["coop"]);
+        println!("rooms.coop: {}", meta["rooms"]["coop"]);
+        assert_eq!(meta["rooms"]["coop"]["format"], "coop");
+        assert!(meta["rooms"]["coop"]["modes"].as_array().unwrap().iter().any(|m| m == "salmon"), "the server's cooperative mode must be salmon");
+        // The room: one team of players.min to players.max.
+        let room = a.req("POST", "/v1/rooms", Some(json!({"options": {"format": "coop"}}))).await.unwrap_or_else(|e| panic!("create: {} {}", e.code(), e.message()));
+        keep("room-created", &room);
+        println!("room: options {} players {}", room["options"], room["players"]);
+        assert_eq!(room["options"]["format"], "coop");
+        assert_eq!(room["options"]["teams"][1], 0);
+        let (rid, code) = (room["id"].as_str().unwrap().to_string(), room["code"].as_str().unwrap().to_string());
+        // A launcher whose game cannot run a shift: refused, and told why.
+        let e = old.req("POST", "/v1/rooms/join", Some(json!({"code": code}))).await.unwrap_err();
+        let super::http::CallError::Api(api) = &e else { panic!("{e:?}") };
+        keep("join-refused", &json!({"status": api.status, "code": api.code, "details": api.details}));
+        println!("old launcher: {} {} {}", api.status, api.code, api.details);
+        assert_eq!((api.status, api.code.as_str()), (409, "incompatible_game"));
+        assert!(api.details["players"].as_array().unwrap().iter().any(|p| p["user_id"] == id_old.as_str() && p["missing"].as_array().unwrap().iter().any(|x| x == "launcher:coop")));
+        b.req("POST", "/v1/rooms/join", Some(json!({"code": code}))).await.unwrap();
+        a.col.wait("room.updated with 2 members", 10, |c, v| c == "proto-event" && v["type"] == "room.updated" && v["data"]["members"].as_array().is_some_and(|m| m.len() == 2)).await;
+        // Everyone in alpha: a move to bravo is refused.
+        let me_b = b.conn().client.session_info().user_id.unwrap();
+        let moved = b.req("PUT", &format!("/v1/rooms/{rid}/members/{me_b}"), Some(json!({"team": "bravo"}))).await.unwrap_err();
+        println!("move to bravo: {} {}", moved.status(), moved.code());
+        assert_eq!(moved.status(), 409);
+        b.req("POST", &format!("/v1/rooms/{rid}/ready"), Some(json!({"ready": true}))).await.unwrap();
+        // A stage the room offers: this launcher declares none of the cooperative stages (it cannot know which ones its
+        // game's room offers), so the start is refused naming every member with `stage:<id>`, and the room plays once
+        // the stage is left to the game.
+        let stage_field = meta["rooms"]["coop"]["options"].as_array().and_then(|o| o.iter().find(|f| f["key"] == "stage").cloned());
+        if let Some(stage) = stage_field.and_then(|f| f["values"][0]["id"].as_str().map(str::to_string)) {
+            a.req("PATCH", &format!("/v1/rooms/{rid}"), Some(json!({"options": {"stage": stage}}))).await.unwrap_or_else(|e| panic!("patch: {} {}", e.code(), e.message()));
+            b.req("POST", &format!("/v1/rooms/{rid}/ready"), Some(json!({"ready": true}))).await.unwrap();
+            let e = a.req("POST", &format!("/v1/rooms/{rid}/start"), None).await.unwrap_err();
+            let super::http::CallError::Api(api) = &e else { panic!("{e:?}") };
+            keep("start-refused-stage", &json!({"status": api.status, "code": api.code, "message": api.message, "details": api.details}));
+            println!("start with stage {stage}: {} {} {}", api.status, api.code, api.details);
+            assert_eq!((api.status, api.code.as_str()), (409, "incompatible_game"));
+            let named = api.details["players"].as_array().unwrap();
+            assert_eq!(named.len(), 2, "every member who cannot play: {}", api.details);
+            assert!(named.iter().all(|p| p["missing"] == json!([format!("stage:{stage}")])), "{}", api.details);
+            a.req("PATCH", &format!("/v1/rooms/{rid}"), Some(json!({"options": {"stage": null}}))).await.unwrap();
+            b.req("POST", &format!("/v1/rooms/{rid}/ready"), Some(json!({"ready": true}))).await.unwrap();
+        }
+        let m = a.req("POST", &format!("/v1/rooms/{rid}/start"), None).await.unwrap_or_else(|e| panic!("start: {} {}", e.code(), e.message()));
+        keep("match-start-host-view", &m);
+        let mid = m["id"].as_str().unwrap().to_string();
+        println!("match {mid}: rules {} game {}", m["rules"], m["game"]);
+        assert_eq!((m["rules"]["format"].clone(), m["rules"]["teams"].clone(), m["game"]["contract"]["version"].clone()), (json!("coop"), json!([2, 0]), json!(2)));
+        let rules = m["game"]["rules"].as_str().unwrap().to_string();
+        assert!(rules.starts_with("mode=salmon,players=2") && !rules.contains("teams="), "{rules}");
+        // What each launcher makes of it: the plan and the game's environment (the guest's view read as the guest).
+        let caps = super::engine::caps(Some(&shift_engine(true)));
+        let mb = b.req("GET", &format!("/v1/matches/{mid}"), None).await.unwrap();
+        keep("match-guest-view", &mb);
+        for (who, view) in [("host", &m), ("guest", &mb)] {
+            let p = super::contract::plan(view, &caps).unwrap_or_else(|e| panic!("{who}: {e:?}"));
+            assert!(p.coop && p.loadout.is_empty() && !p.keep_open, "{who}: {p:?}");
+            let env = super::contract::build_env(&crate::automatch::MatchVars::default(), &p, std::net::Ipv4Addr::LOCALHOST, &super::contract::paths(&a.dir, &p)).unwrap();
+            assert_eq!(env_of(&env, "SPLAT3_MATCH_RULES"), Some(rules.as_str()), "{who}");
+            println!("{who}: plan ok, SPLAT3_MATCH={} SPLAT3_MATCH_RULES={}", env_of(&env, "SPLAT3_MATCH").unwrap_or("-"), env_of(&env, "SPLAT3_MATCH_RULES").unwrap_or("-"));
+        }
+        // The runners play it: both games get the rules, both records are uploaded, the reports agree.
+        a.conn().runner.on_match(&m);
+        let done = a.col.wait("match.completed", 90, |c, v| c == "proto-event" && (v["type"] == "match.completed" || v["type"] == "match.void") && v["data"]["id"] == mid.as_str()).await;
+        keep("match-completed", &done["data"]);
+        for (who, l) in [("host", &a), ("guest", &b)] {
+            let env = l.env();
+            println!("{who} env: SPLAT3_MATCH_RULES={:?}", env_of(&env, "SPLAT3_MATCH_RULES"));
+            assert_eq!(env_of(&env, "SPLAT3_MATCH_RULES"), Some(rules.as_str()), "{who}: the rules verbatim");
+            let r = runner_end(l, &mid).await;
+            assert_eq!((r["phase"].clone(), r["result_uploaded"].clone()), (json!("done"), json!(true)), "{who}: {r}");
+        }
+        let o = &done["data"]["outcome"];
+        println!("outcome: {}", serde_json::to_string(o).unwrap());
+        assert_eq!(done["type"], "match.completed", "{o}");
+        assert_eq!((o["decision"].clone(), o["counted"].clone(), o["winner"].clone(), o["rated"].clone(), o["record"].clone()), (json!("agreed"), json!(true), Value::Null, json!(false), Value::Null));
+        let k = &o["coop"];
+        assert!(k["cleared"].is_boolean() && k["waves"].as_array().is_some_and(|w| !w.is_empty()) && k["waves_reached"].as_u64() == Some(k["waves"].as_array().unwrap().len() as u64), "{k}");
+        assert_eq!(k["players"].as_array().unwrap().len(), 2);
+        // The server's record as the shift board reads it: the game's result codes (of the shift and of each wave), the
+        // members the kept game heard, and the players' identifiers left aside.
+        assert!(k["result_code"].is_i64() && k["waves"].as_array().unwrap().iter().all(|w| w["result_code"].is_i64()), "{k}");
+        assert!(k["members_at_start"].is_u64() && k["members_at_end"].is_u64(), "{k}");
+        assert!(k["players"].as_array().unwrap().iter().any(|p| p["user_id"] == ida.as_str() && p["name"] == "Camille" && p["golden_eggs"].is_number()), "{k}");
+        // The history and the statistics.
+        let hist = a.req("GET", &format!("/v1/users/{ida}/matches?limit=5"), None).await.unwrap();
+        keep("history", &hist);
+        let item = hist["items"].as_array().unwrap().iter().find(|i| i["match_id"] == mid.as_str()).cloned().expect("the match in the history");
+        println!("history item: {item}");
+        assert_eq!((item["rules"]["format"].clone(), item["result"].clone(), item["stats"].clone()), (json!("coop"), json!("none"), Value::Null));
+        assert_eq!(item["coop"]["cleared"], k["cleared"]);
+        let stats = a.req("GET", &format!("/v1/users/{ida}/stats"), None).await.unwrap();
+        keep("stats", &stats);
+        let g = stats["groups"].as_array().unwrap().iter().find(|g| g["key"] == "coop").cloned().expect("a coop group");
+        println!("stats group: {g}");
+        a.req("POST", &format!("/v1/rooms/{rid}/leave"), None).await.unwrap();
+        b.req("POST", &format!("/v1/rooms/{rid}/leave"), None).await.unwrap();
+    });
+}
+
+/// 1.1.16: a room of two teams that a member's game cannot play is refused at its start naming that member with what it
+/// lacks (`details.players[].missing`, here `mode:<id>`), where an older server gave a message only. The member's game
+/// lists one mode the server's rooms do not have.
+#[test]
+#[ignore]
+fn a_refused_room_start_names_who_lacks_what() {
+    if host().is_none() {
+        return eprintln!("KALAMAR_TEST_HOST is not set: skipped");
+    }
+    rt().block_on(async {
+        let a = Launcher::with_engine("lack-a", shift_engine(true)).await;
+        let mut other = shift_engine(true);
+        if let Some(o) = other.options.as_mut() {
+            o["modes"] = json!([{"key": "mode_elsewhere", "label": "Mode Z"}]);
+        }
+        let b = Launcher::with_engine("lack-b", other).await;
+        a.login_guest("Rafa").await;
+        let idb = b.login_guest("Sol").await["id"].as_str().unwrap().to_string();
+        let room = a.req("POST", "/v1/rooms", Some(json!({"options": {"teams": [1, 1]}}))).await.unwrap();
+        let (rid, mode) = (room["id"].as_str().unwrap().to_string(), room["options"]["mode"].as_str().unwrap().to_string());
+        b.req("POST", "/v1/rooms/join", Some(json!({"code": room["code"]}))).await.unwrap();
+        b.req("POST", &format!("/v1/rooms/{rid}/ready"), Some(json!({"ready": true}))).await.unwrap();
+        let e = a.req("POST", &format!("/v1/rooms/{rid}/start"), None).await.unwrap_err();
+        let super::http::CallError::Api(api) = &e else { panic!("{e:?}") };
+        keep("start-refused-mode", &json!({"status": api.status, "code": api.code, "message": api.message, "details": api.details}));
+        println!("start: {} {} {} {}", api.status, api.code, api.message, api.details);
+        assert_eq!((api.status, api.code.as_str()), (409, "incompatible_game"));
+        assert_eq!(api.details["players"], json!([{"user_id": idb, "missing": [format!("mode:{mode}")]}]));
+        a.req("POST", &format!("/v1/rooms/{rid}/leave"), None).await.unwrap();
+        b.req("POST", &format!("/v1/rooms/{rid}/leave"), None).await.unwrap();
+    });
+}
+
+/// 1.1.16: a cooperative queue (`format` `coop`) as the launchers see it, and a match it forms with two of them; the
+/// launcher whose game cannot run one has the unmet requirement `coop`. The server needs a queue `crew` of the mode
+/// `salmon`; else the test is skipped.
+#[test]
+#[ignore]
+fn a_cooperative_queue_forms_a_crew() {
+    if host().is_none() {
+        return eprintln!("KALAMAR_TEST_HOST is not set: skipped");
+    }
+    rt().block_on(async {
+        let a = Launcher::with_engine("cq-a", shift_engine(true)).await;
+        let b = Launcher::with_engine("cq-b", shift_engine(true)).await;
+        let old = Launcher::with_engine("cq-old", shift_engine(false)).await;
+        a.login_guest("Mika").await;
+        b.login_guest("Nils").await;
+        old.login_guest("Olaf").await;
+        let list = a.req("GET", "/v1/queues", None).await.unwrap();
+        let Some(q) = list["items"].as_array().unwrap().iter().find(|q| q["format"] == "coop").cloned() else { return eprintln!("no cooperative queue: skipped") };
+        keep("queue-coop", &q);
+        println!("queue: {q}");
+        let qid = q["id"].as_str().unwrap().to_string();
+        assert_eq!((q["teams"][1].clone(), q["min_teams"][1].clone(), q["rated"].clone()), (json!(0), json!(0), json!(false)));
+        assert!(q["players"]["min"].is_u64() && q["players"]["max"].is_u64());
+        assert_eq!(q["eligible"], true, "{q}");
+        let theirs = old.req("GET", "/v1/queues", None).await.unwrap();
+        let oq = theirs["items"].as_array().unwrap().iter().find(|x| x["id"] == qid.as_str()).cloned().unwrap();
+        keep("queue-coop-old-launcher", &oq);
+        assert_eq!(oq["eligible"], false);
+        assert!(oq["requirements"].as_array().unwrap().iter().any(|r| r["id"] == "coop" && r["met"] == false), "{oq}");
+        let e = old.req("POST", &format!("/v1/queues/{qid}/tickets"), Some(json!({}))).await.unwrap_err();
+        println!("old launcher's search: {} {}", e.status(), e.code());
+        assert_eq!((e.status(), e.code()), (403, "not_eligible"));
+        // Two searches: a crew of two once the queue's shrinking delay has passed (or at once with players.max 2).
+        a.req("POST", &format!("/v1/queues/{qid}/tickets"), Some(json!({}))).await.unwrap();
+        b.req("POST", &format!("/v1/queues/{qid}/tickets"), Some(json!({}))).await.unwrap();
+        let found = a.col.wait("match.found", 120, is_event("match.found")).await;
+        let mid = found["data"]["id"].as_str().unwrap().to_string();
+        keep("queue-match-found", &found["data"]);
+        println!("found {mid}: rules {}", found["data"]["rules"]);
+        assert_eq!(found["data"]["rules"]["format"], "coop");
+        for l in [&a, &b] {
+            l.req("POST", &format!("/v1/matches/{mid}/accept"), None).await.unwrap();
+        }
+        let done = a.col.wait("decided", 90, |c, v| c == "proto-event" && (v["type"] == "match.completed" || v["type"] == "match.void") && v["data"]["id"] == mid.as_str()).await;
+        keep("queue-match-completed", &done["data"]);
+        println!("queue match: {} {}", done["type"], serde_json::to_string(&done["data"]["outcome"]).unwrap());
+        assert_eq!(done["type"], "match.completed");
+        assert!(done["data"]["outcome"]["coop"].is_object() && done["data"]["outcome"]["winner"].is_null());
     });
 }

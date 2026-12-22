@@ -283,10 +283,12 @@ export function onGame2Status(cb: (s: GameStatus) => void): Promise<UnlistenFn> 
 
 // ---- private match (src-tauri/src/commands.rs, automatch.rs, matchcode.rs) ----------------------------------------
 export type MatchRole = "host" | "join";
-export type MatchModeId = "turf" | "zones" | "tower" | "rainmaker" | "clams";
-export interface MatchSpec { relay_ip: string; relay_port: number; room: string; round: number; host: string; players: number; mode: MatchModeId }
+/** The private battles' five modes, and `salmon`: a Salmon Run shift (2 to 4 players, one crew, a hazard level). */
+export type MatchModeId = "turf" | "zones" | "tower" | "rainmaker" | "clams" | "salmon";
+/** `hazard`: a Salmon Run shift's hazard level in percent (null: the room's own, and always for the other modes). */
+export interface MatchSpec { relay_ip: string; relay_port: number; room: string; round: number; host: string; players: number; mode: MatchModeId; hazard: number | null }
 export interface MatchPlan { code: string; spec: MatchSpec; match_id: string; relay: string; rules: string; verified: boolean; own_code: boolean; relay_resolved: string | null; relay_known: boolean }
-export interface MatchCreateRequest { players: number; mode: string; room?: string | null }
+export interface MatchCreateRequest { players: number; mode: string; room?: string | null; hazard?: number | null }
 export interface MatchRun {
   match_id: string; role: MatchRole; code: string; started_at: number; status_path: string; result_path: string; log_path: string;
   host: string; players: number; mode: string;
@@ -300,10 +302,21 @@ export interface MatchStatus {
 }
 export interface MatchProgress { run: MatchRun | null; game: GameStatus; status: MatchStatus | null; result_ready: boolean; elapsed_s: number }
 export interface TeamResult { team: string; paint_points: number; turf_permille: number }
-export interface PlayerResult { name: string; self: boolean; team: string; paint: number; kills: number; assists: number; deaths: number; specials: number; disconnected: boolean }
+/** `golden_eggs` to `rescuee_num`: a Salmon Run shift's (0 in a private battle's result); `rescued_num` counts the
+ *  rescues the player made, `rescuee_num` the times the player was rescued. */
+export interface PlayerResult {
+  name: string; self: boolean; team: string; paint: number; kills: number; assists: number; deaths: number; specials: number; disconnected: boolean;
+  golden_eggs: number; golden_egg_assists: number; power_eggs: number; defeated: number; rescued_num: number; rescuee_num: number;
+}
+/** `result_code`/`result_name`: how the wave ended, as the game records it (`automatch::WaveResult`). */
+export interface WaveResult { wave: number; quota: number; delivered: number; golden_eggs_appeared: number; result_code: number | null; result_name: string }
+/** A private battle's `outcome` is the local player's (`victory`, `defeat`); a Salmon Run shift's is the crew's
+ *  (`cleared`, `failed`, `aborted`), with `hazard`, the waves and the members heard at its start and end. */
 export interface MatchResultView {
   match_id: string; role: string; error: string | null; reason: string | null; mode: string; stage_scene: string; end_utc: number; duration_s: number;
-  win_team: number | null; winner: string; teams: TeamResult[]; players: PlayerResult[]; outcome: "victory" | "defeat" | "unknown"; my_team: string | null;
+  win_team: number | null; winner: string; teams: TeamResult[]; players: PlayerResult[];
+  outcome: "victory" | "defeat" | "cleared" | "failed" | "aborted" | "unknown"; my_team: string | null;
+  hazard: number | null; waves_reached: number | null; waves: WaveResult[]; members_at_start: number | null; members_at_end: number | null;
 }
 
 // ---- install wizard (src-tauri/src/installer/, commands.rs "install wizard") -------------------------------------

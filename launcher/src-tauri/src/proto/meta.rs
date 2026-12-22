@@ -9,7 +9,8 @@ use serde_json::Value;
 use std::path::Path;
 
 /// Areas this launcher knows (`overview.md` 2). Unknown ones a server declares are ignored.
-pub const AREAS: &[&str] = &["rooms", "queues", "parties", "friends", "presence", "ratings", "leaderboards", "stats", "moderation", "activities", "series", "badges", "profiles", "population", "draft", "spectators"];
+/// `coop` (1.1.16, cooperative matches) has no endpoint of its own: it marks rooms and queues that may play them.
+pub const AREAS: &[&str] = &["rooms", "queues", "parties", "friends", "presence", "ratings", "leaderboards", "stats", "moderation", "activities", "series", "badges", "profiles", "population", "draft", "spectators", "coop"];
 
 /// The longest display name this launcher lets a player choose: the game shows at most 10 characters.
 pub const DISPLAY_NAME_MAX: usize = 10;
@@ -215,6 +216,10 @@ mod tests {
         assert_eq!(c.compat.version.as_deref(), Some("1.0"));
         assert_eq!(c.features, ["rooms", "queues", "presence"]); // the unknown area is ignored
         assert_eq!(c.relay.as_deref(), Some("127.0.0.1:47313"));
+        // 1.1.16: cooperative matches are an area this launcher knows.
+        let mut m = meta();
+        m["features"] = json!(["coop", "rooms"]);
+        assert_eq!(check(&m).features, ["rooms", "coop"]);
         assert_eq!(c.display_name_max, 10, "never more than the game shows");
         assert!(provider(&meta(), "guest").is_some() && provider(&meta(), "nope").is_none());
     }

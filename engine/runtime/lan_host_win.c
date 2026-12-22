@@ -118,6 +118,12 @@ LanHost *lan_host_udp(uint32_t ip, uint16_t port, int *err) {
     if (!ws.ready) return *err = LE_NETDOWN, NULL;
     SOCKET s = ws.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s == INVALID_SOCKET) return *err = guest_errno(ws.last_error()), NULL;
+    // Not inherited: the runtime starts helper processes with handle inheritance on (the shader translator,
+    // platform/win32.c), and a socket such a process inherited stays bound after the game closes it. The session
+    // library closes its sockets and binds the same ports again when a session is created or joined: with a
+    // translator started while the session list was open, that bind failed with EADDRINUSE and the game showed its
+    // communication error (measured in lan mode, the translator started for the shaders of a screen not seen before).
+    SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0);
     u_long on = 1;
     BOOL off = FALSE, yes = TRUE;
     DWORD got = 0;

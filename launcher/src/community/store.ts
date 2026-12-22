@@ -3,6 +3,7 @@
 // before the community page is opened for the first time.
 import { useSyncExternalStore } from "react";
 import { onProto, proto, toFail, type Fail, type J, type Overview, type Push, type RelayView, type RunnerStatus, type StreamInfo } from "./api";
+import { crewRange, isCoop } from "./coop";
 
 export interface Live {
   server: string | null;
@@ -36,23 +37,29 @@ export interface Live {
   syncedAt: number;
   /** Local names of game identifiers (stage scene and mode key to the game's own label). */
   names: { stages: Record<string, string>; modes: Record<string, string> };
-  /** What the queue list said of each queue (ranked or not, team sizes), for the Discord presence. */
-  queueFacts: Record<string, { rated: boolean; teams: [number, number] | null }>;
+  /** What the queue list said of each queue (ranked or not, team sizes; 1.1.16: a cooperative queue's crew, then
+   *  without teams), for the Discord presence. */
+  queueFacts: Record<string, { rated: boolean; teams: [number, number] | null; crew: [number, number] | null }>;
+  /** 1.1.16: the installed game runs the cooperative match of community servers (`proto_engine`'s `caps.coop`); null
+   *  until asked. */
+  coopRuns: boolean | null;
 }
 
 const EMPTY: Live = {
   server: null, overview: null, loading: false, error: null, me: null, room: null, roomInvites: [], ticket: null, party: null,
   partyInvites: [], match: null, ended: null, stream: null, runner: null, presence: {}, rev: { friends: 0, ratings: 0, queues: 0, stats: 0, activities: 0, badges: 0 },
-  activityRev: {}, activityTitles: {}, series: {}, notices: [], syncedAt: 0, names: { stages: {}, modes: {} }, queueFacts: {},
+  activityRev: {}, activityTitles: {}, series: {}, notices: [], syncedAt: 0, names: { stages: {}, modes: {} }, queueFacts: {}, coopRuns: null,
 };
 
-/** Keeps whether each listed queue is ranked and its team sizes (the Queues tab calls it with the list it read). */
+/** Keeps whether each listed queue is ranked and its team sizes (the Queues tab calls it with the list it read). A
+ *  cooperative queue (`teams` `[n, 0]`) has its crew's range instead. */
 export function noteQueues(items: J[]): void {
   const facts: Live["queueFacts"] = {};
   for (const q of items) {
     if (typeof q?.id !== "string") continue;
     const t = Array.isArray(q.teams) && q.teams.length === 2 && q.teams.every((n: unknown) => typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 8) ? [q.teams[0], q.teams[1]] as [number, number] : null;
-    facts[q.id] = { rated: q.rated === true, teams: t };
+    const crew = isCoop(q) ? crewRange(q) : null;
+    facts[q.id] = { rated: q.rated === true && !crew, teams: crew ? null : t, crew: crew ? [crew.min, crew.max] : null };
   }
   if (JSON.stringify(facts) !== JSON.stringify(live.queueFacts)) set({ queueFacts: facts });
 }
@@ -135,7 +142,10 @@ async function loadNames(): Promise<void> {
   try {
     const e = await proto.engine();
     const n = e?.names;
-    if (n && typeof n === "object") set({ names: { stages: n.stages ?? {}, modes: n.modes ?? {} } });
+    // 1.1.16: Salmon Run's stages too (a cooperative match's), whose scenes are not the battles'.
+    if (n && typeof n === "object") set({ names: { stages: { ...(e?.salmon?.stages ?? {}), ...(n.stages ?? {}) }, modes: n.modes ?? {} } });
+    // 1.1.16: whether the cooperative rooms can be offered (the backend declares and checks the same thing).
+    set({ coopRuns: !!e?.caps?.coop });
   } catch {
     namesAsked = false;
   }
@@ -234,7 +244,7 @@ function onStream(p: Push) {
 
 function onSession(p: Push) {
   if (p.server !== live.server || !live.overview) return;
-  set((l) => ({ ...EMPTY, server: l.server, overview: l.overview && { ...l.overview, session: { logged_in: false, provider: null, user_id: null, display_name: null } }, error: toFail({ kind: "protocol", code: String(p.reason ?? "session_revoked"), message: "" }) }));
+  set((l) => ({ ...EMPTY, server: l.server, names: l.names, coopRuns: l.coopRuns, overview: l.overview && { ...l.overview, session: { logged_in: false, provider: null, user_id: null, display_name: null } }, error: toFail({ kind: "protocol", code: String(p.reason ?? "session_revoked"), message: "" }) }));
 }
 
 function onRunner(p: Push) {
@@ -256,7 +266,7 @@ async function listenOnce() {
 /** Opens a server: listens to the pushes, fetches its meta, starts the stream when logged in, reads the live state. */
 export async function activate(server: string): Promise<void> {
   await listenOnce();
-  if (live.server !== server) live = { ...EMPTY, server, names: live.names };
+  if (live.server !== server) live = { ...EMPTY, server, names: live.names, coopRuns: live.coopRuns };
   set({ loading: true, error: null });
   try {
     const o = await proto.connect(server);
@@ -292,7 +302,7 @@ export async function loggedIn(o: Overview): Promise<void> {
 export async function logout(all = false): Promise<void> {
   if (!live.server) return;
   const o = await proto.logout(live.server, all);
-  set({ ...EMPTY, server: live.server, overview: o, names: live.names });
+  set({ ...EMPTY, server: live.server, overview: o, names: live.names, coopRuns: live.coopRuns });
 }
 
 /** Saves the player's data from the server in a file they choose; the answer is its path, or null when they gave up. */
@@ -305,10 +315,24 @@ export async function exportData(): Promise<string | null> {
 export async function eraseAccount(typedName: string): Promise<void> {
   if (!live.server) return;
   const o = await proto.erase(live.server, typedName);
-  set({ ...EMPTY, server: live.server, overview: o, names: live.names });
+  set({ ...EMPTY, server: live.server, overview: o, names: live.names, coopRuns: live.coopRuns });
 }
 
 /** The player's own user id. */
 export function myId(): string | null {
   return live.me?.id ?? live.overview?.session.user_id ?? null;
+}
+
+/** The display names this page knows by user id (the room's members, the match's participants, the party's
+ *  members), to name the players of a refusal (`incompatible_game`'s `details.players`). */
+export function knownNames(): Record<string, string> {
+  const out: Record<string, string> = {};
+  const add = (id: unknown, name: unknown) => {
+    if (typeof id === "string" && typeof name === "string" && name && !(id in out)) out[id] = name.slice(0, 32);
+  };
+  for (const m of Array.isArray(live.room?.members) ? live.room.members : []) add(m?.user?.id, m?.user?.display_name);
+  for (const p of Array.isArray(live.match?.participants) ? live.match.participants : []) add(p?.user?.id, p?.member_name ?? p?.user?.display_name);
+  for (const m of Array.isArray(live.party?.members) ? live.party.members : []) add(m?.user?.id, m?.user?.display_name);
+  if (live.me?.id) add(live.me.id, live.me.display_name);
+  return out;
 }

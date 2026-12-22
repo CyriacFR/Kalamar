@@ -78,7 +78,8 @@ passes the address.
 `splat3.exe --list-match-options` prints one JSON object (`"format": "splat3-match-options", "version": 1`) and exits,
 without a window and without starting the game: the mode keys, the stages of the game's stage table with their scene
 names and labels, the team limits, spectators (`spectators`: how many, in which modes, what was run), the room's other
-settings, rounds, result version, loadout support. Mode and stage
+settings, rounds, result version, loadout support, and Salmon Run (`salmon`: whether this build drives a shift,
+its players, stages and hazard levels; [auto-match.md](auto-match.md), "Salmon Run"). Mode and stage
 names come from the player's own game files at run time (`KLM_LIST_LANG` picks the labels' language); nothing of
 that table is in this repository. Members: [auto-match.md](auto-match.md), "Capabilities". A launcher that talks to
 a community server forwards this object as it is (`PUT /v1/me/game` of the Kalamar protocol, see the server

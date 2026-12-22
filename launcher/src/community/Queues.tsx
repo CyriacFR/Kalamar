@@ -4,7 +4,8 @@
 import { useEffect, useState } from "react";
 import type { J } from "./api";
 import { has, noteQueues, req, setLive, useLive } from "./store";
-import { duration, useC, type CKey } from "./texts";
+import { duration, requirementText, useC, type CKey } from "./texts";
+import { crewRange, difficultyOf, isCoop, knownFormat } from "./coop";
 import { queueHint } from "./queueHint";
 import { ErrorLine, fmtDay, stageFallback, useAction, useLeft, useModeName, useSince, vs } from "./ui";
 import { StageStrip } from "../stages";
@@ -96,15 +97,29 @@ function QueueCard({ q, meta, busy, onJoin }: { q: J; meta: J; busy: boolean; on
   const modes = [...new Set((q.pool ?? []).map((p: J) => p?.mode).filter(Boolean))] as string[];
   const open = q.availability?.open !== false;
   const next = (q.availability?.windows ?? []).find((w: J) => w?.starts_at);
-  const shrink = Array.isArray(q.min_teams) && Array.isArray(q.teams) && (q.min_teams[0] !== q.teams[0] || q.min_teams[1] !== q.teams[1]);
+  // 1.1.16: a cooperative queue has one crew (`players`, `teams` `[max, 0]`), a difficulty level and no rating.
+  const coop = isCoop(q);
+  const crew = coop ? crewRange(q) : null;
+  const level = coop ? difficultyOf(q.difficulty) : null;
+  const { coopRuns } = useLive();
+  const shrink = !coop && Array.isArray(q.min_teams) && Array.isArray(q.teams) && (q.min_teams[0] !== q.teams[0] || q.min_teams[1] !== q.teams[1]);
   return (
     <article className={`card cm-queue ${q.eligible === false ? "cm-off" : ""}`}>
       <header className="row">
         <div className="grow">
           <h3>{L(q.name) || q.id}</h3>
           <p className="cm-q-meta">
-            {Array.isArray(q.teams) && <strong>{vs(c, q.teams)}</strong>}
-            <span>{q.rated ? c("q.rated") : c("q.unrated")}</span>
+            {coop ? (
+              <>
+                <strong>{crew ? (crew.min === crew.max ? c("q.crew.n", { n: crew.max }) : c("q.crew", { min: crew.min, max: crew.max })) : c("m.coop")}</strong>
+                {level !== null && <span>{c("q.difficulty", { n: level })}</span>}
+              </>
+            ) : (
+              <>
+                {Array.isArray(q.teams) && <strong>{vs(c, q.teams)}</strong>}
+                <span>{q.rated ? c("q.rated") : c("q.unrated")}</span>
+              </>
+            )}
             <span className={open ? "ok-dot" : "bad-dot"}>{open ? c("q.open") : c("q.closed")}</span>
           </p>
         </div>
@@ -129,12 +144,18 @@ function QueueCard({ q, meta, busy, onJoin }: { q: J; meta: J; busy: boolean; on
       </p>
       {Array.isArray(q.requirements) && q.requirements.length > 0 && (
         <ul className="cm-reqs" aria-label={c("q.requirements")}>
-          {q.requirements.map((r: J) => <li key={r.id} className={r.met ? "ok-text" : "bad-text"}>{r.met ? <IconCheck /> : <IconClose />} {L(r.label) || r.id}</li>)}
+          {q.requirements.map((r: J) => <li key={r.id} className={r.met ? "ok-text" : "bad-text"}>{r.met ? <IconCheck /> : <IconClose />} {requirementText(c, L, r, coopRuns)}</li>)}
         </ul>
       )}
       {advanced && policy && <p className="hint" title={L(policy.summary)}>{c("q.policy", { name: L(policy.name) || policy.id })} — {L(policy.summary)}</p>}
     </article>
   );
+}
+
+/** The queues as the server lists them, in its order; a queue of a `format` this launcher does not know is not offered
+ *  (1.1.16: an open enum; `coop` and none are known). */
+function offered(r: J): J[] {
+  return [...(Array.isArray(r?.items) ? r.items : [])].filter((q: J) => knownFormat(q?.format)).sort((x: J, y: J) => (x.order ?? 0) - (y.order ?? 0));
 }
 
 export function Queues() {
@@ -145,10 +166,7 @@ export function Queues() {
   const a = useAction();
   const load = useAction();
   useEffect(() => {
-    void load.run(async () => {
-      const r = await req("GET", "/v1/queues");
-      setQueues([...(r.items ?? [])].sort((x: J, y: J) => (x.order ?? 0) - (y.order ?? 0)));
-    });
+    void load.run(async () => setQueues(offered(await req("GET", "/v1/queues"))));
   }, [live.rev.queues, live.ticket?.id, live.ticket === null]); // eslint-disable-line react-hooks/exhaustive-deps
   // Whether each queue is ranked and its team sizes, for the Discord presence's "looking for a ranked match".
   useEffect(() => { if (queues) noteQueues(queues); }, [queues]);
@@ -157,7 +175,7 @@ export function Queues() {
   useEffect(() => {
     if (!waiting) return;
     const id = window.setInterval(() => {
-      void req("GET", "/v1/queues").then((r) => setQueues([...(r.items ?? [])].sort((x: J, y: J) => (x.order ?? 0) - (y.order ?? 0)))).catch(() => {});
+      void req("GET", "/v1/queues").then((r) => setQueues(offered(r))).catch(() => {});
     }, 5000);
     return () => window.clearInterval(id);
   }, [waiting]);

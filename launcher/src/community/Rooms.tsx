@@ -12,17 +12,20 @@ import { IconCopy } from "../icons";
 import { useApp } from "../ctx";
 import { RoomStands } from "./Stands";
 import { OpenGameNotice } from "./OpenGame";
+import { COOP, coopStart, crewRange, isCoop } from "./coop";
 
-/** Rated or not, and (advanced mode) how the server decides the result. */
-function Policy({ meta, id, ladder }: { meta: J; id: string | null | undefined; ladder: J }) {
+/** Rated or not, and (advanced mode) how the server decides the result. A cooperative room (1.1.16) is never rated:
+ *  nothing is said of it. */
+function Policy({ meta, id, ladder, coop }: { meta: J; id: string | null | undefined; ladder: J; coop?: boolean }) {
   const { c, L } = useC();
   const { advanced } = useApp();
   const p = (meta?.result_policies ?? []).find((x: J) => x?.id === id);
-  if (ladder && !(advanced && p)) return null;
+  const quiet = !!ladder || !!coop;
+  if (quiet && !(advanced && p)) return null;
   return (
     <p className="hint">
-      {ladder ? null : c("room.unrated")}
-      {advanced && p && <>{ladder ? "" : " · "}<span title={L(p.summary)}>{c("room.policy", { name: L(p.name) || p.id })}</span></>}
+      {quiet ? null : c("room.unrated")}
+      {advanced && p && <>{quiet ? "" : " · "}<span title={L(p.summary)}>{c("room.policy", { name: L(p.name) || p.id })}</span></>}
     </p>
   );
 }
@@ -44,9 +47,45 @@ function optionText(f: J, room: J, meta: J, c: CFn, L: (x: J) => string, modeNam
     case "enum":
       return v === undefined || v === null ? null : L((f.values ?? []).find((x: J) => x.id === v)?.label) || String(v);
     case "integer":
-      return v === undefined || v === null ? null : String(v);
+      return v === undefined || v === null ? (v === null && f.nullable ? L(f.null_label) || c("field.null") : null) : String(v);
   }
   return null;
+}
+
+/** 1.1.16: a cooperative room (one crew against the game), from the server's own form (`rooms.coop.options`), created
+ *  with `options.format: "coop"`. Offered when the server declares the area `coop` and `rooms.coop`; a game that cannot
+ *  run one is asked for an update instead (the server would refuse it). */
+function CoopCreate({ decl, meta }: { decl: J; meta: J }) {
+  const { c } = useC();
+  const live = useLive();
+  const modeName = useModeName();
+  const fields: J[] = (decl.options ?? []).filter((f: J) => f && f.key && f.key !== "format");
+  const [values, setValues] = useState<Record<string, unknown>>(() => fieldDefaults(fields));
+  const create = useAction();
+  const unknown = unsupportedField(fields);
+  const range = crewRange(decl);
+  const modes: string[] = Array.isArray(decl.modes) ? decl.modes.filter((m: unknown) => typeof m === "string").slice(0, 8) : [];
+  return (
+    <article className="card cm-coop-create">
+      <h2>{c("room.coop.create")}</h2>
+      <p className="hint">
+        {range ? c("room.coop.crew", { min: range.min, max: range.max }) : c("room.coop.hint")}
+        {modes.length === 1 && ` · ${modeName(modes[0], meta)}`}
+      </p>
+      {live.coopRuns === false ? (
+        <p className="notice notice-info">{c("room.coop.update")}</p>
+      ) : unknown ? (
+        <p className="bad-text">{c("field.too_old", { key: unknown })}</p>
+      ) : (
+        <form onSubmit={(e) => { e.preventDefault(); void create.run(async () => setLive({ room: await req("POST", "/v1/rooms", { options: { ...fieldBody(fields, values), format: COOP } }) })); }}>
+          <FieldForm fields={fields} values={values} set={(k, v) => setValues((o) => ({ ...o, [k]: v }))} meta={meta} idPrefix="coop" />
+          <Policy meta={meta} id={decl.result_policy} ladder={null} coop />
+          <ErrorLine text={create.error} />
+          <button className="btn" type="submit" disabled={create.busy}>{c("room.create.go")}</button>
+        </form>
+      )}
+    </article>
+  );
 }
 
 function NoRoom({ meta }: { meta: J }) {
@@ -79,6 +118,7 @@ function NoRoom({ meta }: { meta: J }) {
           </form>
         )}
       </article>
+      {has("coop") && decl.coop && typeof decl.coop === "object" && isCoop(decl.coop) && <CoopCreate decl={decl.coop} meta={meta} />}
       <article className="card">
         <h2>{c("room.join")}</h2>
         <form className="stack" onSubmit={(e) => { e.preventDefault(); if (code.trim()) doJoin(code.trim(), password); }}>
@@ -147,12 +187,15 @@ function RoomView({ room, meta }: { room: J; meta: J }) {
   const me = myId();
   const owner = room.owner === me;
   const a = useAction();
-  const decl = meta?.rooms ?? {};
+  // 1.1.16: a cooperative room (one crew against the game) is drawn from its own declaration, `rooms.coop`.
+  const coop = isCoop(room.options);
+  const decl = (coop ? meta?.rooms?.coop : meta?.rooms) ?? {};
   const fields: J[] = (decl.options ?? []).filter((f: J) => f && KNOWN_TYPES.includes(f.type));
   // The room's stage as a card (the game's picture and name), the other options in words.
   const stageField = fields.find((f: J) => f.type === "stage");
   const stage: string | null = typeof room.options?.[stageField?.key] === "string" ? room.options[stageField.key] : null;
-  const cap: number[] = Array.isArray(room.options?.teams) ? room.options.teams : [4, 4];
+  const range = coop ? crewRange(room) ?? crewRange(decl) : null;
+  const cap: number[] = coop ? [range?.max ?? 4, 0] : Array.isArray(room.options?.teams) ? room.options.teams : [4, 4];
   const members: J[] = room.members ?? [];
   const mine = members.find((m: J) => m.user?.id === me);
   const open = room.state === "open";
@@ -161,17 +204,22 @@ function RoomView({ room, meta }: { room: J; meta: J }) {
   const others = members.filter((m: J) => m.user?.id !== room.owner);
   // 1.1.7: spectators are not players: the minimum and both teams count players only.
   const players = members.filter((m: J) => m.team === "alpha" || m.team === "bravo");
-  const canStart = open && owner && others.every((m: J) => m.ready) && players.length >= (decl.min_players ?? 2) && ["alpha", "bravo"].every((t) => members.some((m: J) => m.team === t));
-  // Why the start is not possible yet, in words: who is not ready, else the room's rule.
   const notReady = others.filter((m: J) => !m.ready).map((m: J) => String(m.user?.display_name ?? "?"));
-  const startWhy = players.length >= (decl.min_players ?? 2) && ["alpha", "bravo"].every((t) => members.some((m: J) => m.team === t)) && notReady.length
-    ? c("room.wait.ready", { names: notReady.join(", ") })
-    : c("room.start.hint", { n: decl.min_players ?? 2 });
+  const teamsOk = players.length >= (decl.min_players ?? 2) && ["alpha", "bravo"].every((t) => members.some((m: J) => m.team === t));
+  // A cooperative room starts with players.min to players.max players, all ready; a room of two teams with both teams.
+  const crewStart = coop ? coopStart(range, players.length, notReady.length === 0) : null;
+  const canStart = open && owner && (crewStart ? crewStart.ok : others.every((m: J) => m.ready) && teamsOk);
+  // Why the start is not possible yet, in words: who is not ready, else the room's rule.
+  const startWhy = crewStart
+    ? crewStart.why === "ready" ? c("room.wait.ready", { names: notReady.join(", ") }) : c("room.coop.start.hint", { min: range?.min ?? 2, max: range?.max ?? 4 })
+    : teamsOk && notReady.length
+      ? c("room.wait.ready", { names: notReady.join(", ") })
+      : c("room.start.hint", { n: decl.min_players ?? 2 });
   const team = (t: "alpha" | "bravo", size: number) => {
     const list = members.filter((m: J) => m.team === t);
     return (
       <div className={`cm-team cm-team-${t}`}>
-        <h3>{t === "alpha" ? c("room.alpha") : c("room.bravo")} <span className="muted small">{list.length}/{size}</span></h3>
+        <h3>{coop ? c("room.crew") : t === "alpha" ? c("room.alpha") : c("room.bravo")} <span className="muted small">{list.length}/{size}</span></h3>
         <ul className="cm-list">
           {list.map((m: J) => (
             <li key={m.user?.id} className="cm-row">
@@ -179,7 +227,7 @@ function RoomView({ room, meta }: { room: J; meta: J }) {
               <span className={`pill ${m.ready || m.user?.id === room.owner ? "pill-ok" : "pill-neutral"}`}>{m.ready || m.user?.id === room.owner ? c("room.ready") : c("room.notready")}</span>
               {owner && open && m.user?.id !== me && (
                 <span className="cm-actions">
-                  <button className="link small" disabled={a.busy} onClick={() => void a.run(async () => apply(await req("PUT", `/v1/rooms/${encodeURIComponent(id)}/members/${encodeURIComponent(m.user.id)}`, { team: t === "alpha" ? "bravo" : "alpha" })))}>{c("room.move")}</button>
+                  {!coop && <button className="link small" disabled={a.busy} onClick={() => void a.run(async () => apply(await req("PUT", `/v1/rooms/${encodeURIComponent(id)}/members/${encodeURIComponent(m.user.id)}`, { team: t === "alpha" ? "bravo" : "alpha" })))}>{c("room.move")}</button>}
                   <button className="link small" disabled={a.busy} onClick={() => void a.run(async () => apply(await req("POST", `/v1/rooms/${encodeURIComponent(id)}/owner`, { user_id: m.user.id })))}>{c("room.promote")}</button>
                   <button className="link small cm-danger" disabled={a.busy} onClick={() => void a.run(async () => apply(await req("POST", `/v1/rooms/${encodeURIComponent(id)}/kick`, { user_id: m.user.id })))}>{c("room.kick")}</button>
                 </span>
@@ -198,12 +246,15 @@ function RoomView({ room, meta }: { room: J; meta: J }) {
           <div className="eyebrow">{c("room.code")}</div>
           <div className="cm-code mono">{room.code}</div>
           <p className="cm-q-meta">
+            {/* A cooperative room: its crew and its mode (the form names the mode only when it offers several). */}
+            {coop && <span><strong>{range ? c("room.coop.crew", { min: range.min, max: range.max }) : c("m.coop")}</strong></span>}
+            {coop && !fields.some((f: J) => f.type === "mode") && room.options?.mode && <span><span className="muted">{c("m.recap.mode")}</span> <strong>{modeName(room.options.mode, meta)}</strong></span>}
             {fields.filter((f: J) => f !== stageField).map((f: J) => {
               const txt = optionText(f, room, meta, c, L, modeName, stageName);
               return txt ? <span key={f.key}><span className="muted">{L(f.label) || f.key}</span> <strong>{txt}</strong></span> : null;
             })}
           </p>
-          <Policy meta={meta} id={decl.result_policy} ladder={decl.ladder} />
+          <Policy meta={meta} id={decl.result_policy} ladder={decl.ladder} coop={coop} />
           {advanced && room.closes_at && <p className="hint">{c("room.closes", { date: fmtDay(room.closes_at, lang) })}</p>}
           <button className="btn btn-small btn-ghost cm-room-copy" onClick={() => void navigator.clipboard?.writeText(room.code)}><IconCopy /> {c("room.copy")}</button>
         </div>
@@ -218,11 +269,11 @@ function RoomView({ room, meta }: { room: J; meta: J }) {
       </article>
       {room.state !== "open" && <p className="notice notice-info">{c("room.state.in_match")}</p>}
       {open && <OpenGameNotice />}
-      <div className="cm-teams">
+      <div className={`cm-teams ${coop ? "cm-crew" : ""}`}>
         {team("alpha", cap[0] ?? 4)}
-        {team("bravo", cap[1] ?? 4)}
+        {!coop && team("bravo", cap[1] ?? 4)}
       </div>
-      <RoomStands room={room} meta={meta} />
+      {!coop && <RoomStands room={room} meta={meta} />}
       <ErrorLine text={a.error} />
       <GameCheckNotice />
       <div className="cm-start">
@@ -241,8 +292,8 @@ function RoomView({ room, meta }: { room: J; meta: J }) {
         )}
       </div>
       <div className="row wrap">
-        {mine && open && mine.team !== "spectator" && <button className="btn btn-ghost btn-small" disabled={a.busy} onClick={() => void a.run(async () => apply(await req("PUT", `/v1/rooms/${encodeURIComponent(id)}/members/${encodeURIComponent(me ?? "")}`, { team: mine.team === "alpha" ? "bravo" : "alpha" })))}>{c("room.switch")}</button>}
-        {decl.invites && has("friends") && open && <InviteFriend room={room} />}
+        {mine && open && mine.team !== "spectator" && !coop && <button className="btn btn-ghost btn-small" disabled={a.busy} onClick={() => void a.run(async () => apply(await req("PUT", `/v1/rooms/${encodeURIComponent(id)}/members/${encodeURIComponent(me ?? "")}`, { team: mine.team === "alpha" ? "bravo" : "alpha" })))}>{c("room.switch")}</button>}
+        {meta?.rooms?.invites && has("friends") && open && <InviteFriend room={room} />}
         <button className="btn btn-ghost btn-small" disabled={a.busy} onClick={() => void a.run(async () => { await req("POST", `/v1/rooms/${encodeURIComponent(id)}/leave`); setLive({ room: null }); })}>{c("room.leave")}</button>
       </div>
       {(live.match?.origin?.room_id === id || room.match_id) && live.match && <MatchCard match={live.match} />}

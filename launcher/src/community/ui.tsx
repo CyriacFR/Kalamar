@@ -4,11 +4,12 @@ import { DICTS, formatDateTime, useI18n, type Key } from "../i18n";
 import { StageField, useStageInfo, useStagePictures } from "../stages";
 import type { J } from "./api";
 import { useC, duration, failText, type CFn } from "./texts";
-import { getLive, myId, serverNow } from "./store";
+import { getLive, knownNames, myId, serverNow } from "./store";
 import { ProtoIcon, safeColor } from "./icons";
 import { toFail, type Fail } from "./api";
 import { IconCrown } from "../icons";
 import { rankOf } from "./rank";
+import { crewSize, isCoop } from "./coop";
 
 export const KNOWN_TYPES = ["string", "integer", "boolean", "enum", "teams", "mode", "stage"];
 
@@ -77,6 +78,15 @@ export function vs(c: CFn, t: J): string {
   return Array.isArray(t) && t.length === 2 ? c("fmt.vs", { a: t[0], b: t[1] }) : "";
 }
 
+/** A match's format in words: `a v b`, or (1.1.16) a cooperative match's crew ("crew of 3"), never `3 v 0`. */
+export function formatOf(c: CFn, match: J): string {
+  if (isCoop(match?.rules)) {
+    const n = crewSize(match);
+    return n !== null ? c("m.crew", { n }) : c("m.coop");
+  }
+  return vs(c, match?.rules?.teams);
+}
+
 /** The form of a server's declared fields (login forms, room options). `nameMax` caps a `display_name` field. */
 export function FieldForm({ fields, values, set, meta, idPrefix, nameMax }: {
   fields: J[]; values: Record<string, unknown>; set: (k: string, v: unknown) => void; meta: J; idPrefix: string; nameMax?: number;
@@ -101,9 +111,22 @@ export function FieldForm({ fields, values, set, meta, idPrefix, nameMax }: {
             control = <input id={id} type={f.secret ? "password" : "text"} value={String(v ?? "")} maxLength={max ?? undefined} autoComplete="off" onChange={(e) => set(f.key, e.target.value)} />;
             break;
           }
-          case "integer":
+          case "integer": {
+            // A list of `choices` (1.1.16: a cooperative room's difficulty levels) is a choice among them; `null`, when
+            // the field allows it, is its `null_label` (the game's own level).
+            const choices: number[] = Array.isArray(f.choices) ? f.choices.filter((x: unknown) => typeof x === "number" && Number.isInteger(x)).slice(0, 100) : [];
+            if (choices.length > 0) {
+              control = (
+                <select id={id} value={v === undefined || v === null ? "" : String(v)} onChange={(e) => set(f.key, e.target.value === "" ? (f.nullable ? null : undefined) : Number(e.target.value))}>
+                  {(f.nullable || !f.required) && <option value="">{f.nullable ? L(f.null_label) || c("field.null") : "—"}</option>}
+                  {choices.map((n) => <option key={n} value={String(n)}>{n}</option>)}
+                </select>
+              );
+              break;
+            }
             control = <input id={id} type="number" value={v === undefined || v === null ? "" : String(v)} min={f.min ?? undefined} max={f.max ?? undefined} onChange={(e) => set(f.key, e.target.value === "" ? undefined : Math.trunc(Number(e.target.value)))} />;
             break;
+          }
           case "boolean":
             control = (
               <label className="switch cm-switch">
@@ -258,9 +281,11 @@ export function fmtDay(at: string | null | undefined, lang: string): string {
   return Number.isNaN(d.getTime()) ? at : formatDateTime(d, lang);
 }
 
-/** Runs an action and turns its failure into a sentence for the caller's notice. */
+/** Runs an action and turns its failure into a sentence for the caller's notice. A refusal that names players
+ *  (`incompatible_game`) names them as the page knows them, and the modes and stages they lack by their names. */
 export function useAction() {
-  const { c } = useC();
+  const { c, L } = useC();
+  const modeName = useModeName();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const run = async <T,>(f: () => Promise<T>, extra?: (e: Fail) => Record<string, string | number>): Promise<T | undefined> => {
@@ -270,7 +295,9 @@ export function useAction() {
       return await f();
     } catch (e) {
       const fail = toFail(e);
-      setError(failText(fail, c, extra ? extra(fail) : {}, myId()));
+      const meta = getLive().overview?.meta;
+      const ids = { mode: (id: string) => modeName(id, meta), stage: (id: string) => stageFallback(L, id, meta) ?? id };
+      setError(failText(fail, c, extra ? extra(fail) : {}, myId(), knownNames(), ids));
       return undefined;
     } finally {
       setBusy(false);

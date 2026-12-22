@@ -27,6 +27,10 @@
 // start +0xb4, count +0xb8; 0x1b8 bytes each}, PersonalRecordArray {+0x5e8, +0x5f0, +0x5f4, +0x5f8; 0xe60 bytes each}).
 // It is read when it appears and written as JSON to SPLAT3_MATCH_RESULT; SPLAT3_MATCH_EXIT=1 then hides the window and
 // closes the game as its window's close button does.
+//
+// SPLAT3_MATCH_RULES mode=salmon enters the local lobby's other private room instead, a Salmon Run shift of 2 to 4
+// players: the same session list, room and pre-match steps with its own room screen, and the shift's record
+// (LastCoopRecord) for the result ("Salmon Run" below).
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -100,6 +104,10 @@ static const char *const opt_keys[] = {"main_abilities_only", "figure_gear", "fi
 static const char *const opt_alias[] = {"", "amiibo_gear", "amiibo_names", ""};
 #define OPTS 4
 static int want_rule, want_stage = -1, want_opt[OPTS];   // rule id; VersusSceneInfo Id or -1 random; 0/1 each
+// mode=salmon: the session is a Salmon Run room (the game's "Coop" mode), not a private battle. want_stage is then a
+// CoopSceneInfo Id and want_hazard the room's hazard level in percent (-1: the room's own choice is left)
+#define COOP_MODE_KEY SALMON_MODE_KEY
+static int coop, want_hazard = -1;
 static char want_stage_scene[64] = "random";
 static char rule_names[8][8];  // the game's rule names, its VersusRule enum text read at start (rule_names_read)
 static int nrule_names;
@@ -433,6 +441,7 @@ static void note_match_members(void) {
 // comes with "Go!" about 15 s later. The intro counts as shown once its music is open and its frames are presented
 // (frames_main); the match's music shows the game at the latest.
 #define INTRO_STREAM "Sound/Resource/Stream/BGM_Versus_"
+#define COOP_STREAM "Sound/Resource/Stream/BGM_Coop_"   // Salmon Run's music: the same two signals in a shift
 static volatile int32_t diag_files, in_room, stage_open;
 static uint64_t stage_open_ms;
 
@@ -444,7 +453,7 @@ void automatch_file(const char *path) {
         snprintf(name, sizeof name, "%.*s", (int)(k < 63 ? k : 63), pack);
         rt_log("automatch: +%.1f s scene pack %s", now_s(), name);
         if (!strcmp(name, "LobbyLocal")) BUMP(seq_lobby);
-        else if (!strncmp(name, "Vss_", 4)) {
+        else if (!strncmp(name, "Vss_", 4) || (coop && !strncmp(name, "Cop_", 4))) {   // a shift's stage
             plat_mutex_lock(&lock);
             snprintf(vss_name, sizeof vss_name, "%s", name);
             plat_mutex_unlock(&lock);
@@ -458,7 +467,9 @@ void automatch_file(const char *path) {
     // intro's music is streamed anew each match and is then the stage's first file: it stands for the pack, whose
     // name is the one already held (vss_name). Only from the second round: at the first one vss_name is the last
     // pack of the boot's listing, and the pack always opens.
-    if (round_no > 1 && LOAD(in_room) && !LOAD(stage_open) && !strncmp(path, INTRO_STREAM, sizeof INTRO_STREAM - 1)) {
+    const char *music = coop ? COOP_STREAM : INTRO_STREAM;
+    size_t music_n = strlen(music);
+    if (round_no > 1 && LOAD(in_room) && !LOAD(stage_open) && !strncmp(path, music, music_n)) {
         rt_log("automatch: +%.1f s the stage of the round before again: no scene pack, its intro's music opens", now_s());
         stage_open_ms = plat_now_ms(), plat_xchg32(&stage_open, 1);
         BUMP(seq_vss);
@@ -466,7 +477,7 @@ void automatch_file(const char *path) {
     if (!LOAD(stage_open) || LOAD(seq_vss_go)) return;
     if (diag && plat_now_ms() - stage_open_ms < 30000 && plat_inc32(&diag_files) <= 600)
         rt_log("automatch: +%.2f s file %s", now_s(), path);
-    if (!strncmp(path, INTRO_STREAM, sizeof INTRO_STREAM - 1)) {
+    if (!strncmp(path, music, music_n)) {
         const char *b = strrchr(path, '/') + 1;
         rt_log("automatch: +%.2f s %s music %.*s", now_s(), LOAD(seq_intro) ? "the match's" : "the intro's",
                (int)strcspn(b, "."), b);
@@ -658,9 +669,32 @@ static void room_screen_seen(void) {
 // create a session called directly made the session (a guest joined it) but left the host in the lobby's free roam,
 // its menu offering the empty session list, so the flow presses as a player does, each press gated on these signals.
 static volatile uint64_t lobby_seq;
+static volatile int32_t n_lobby_frames;  // the sequence's updates: it runs only in the lobby, not in a stage
 static volatile int32_t n_menu_frames;   // the lobby menu's updates (s3->lobby_menu): it runs only while the menu is open
 static volatile int32_t menu_state = -1; // the lobby menu's state (u32 +0xa0) at its last update
 static volatile uint64_t menu_seen_ms;   // when it last ran
+// Measured on 12.0.1 (the menu object's bytes before and after each press): float +0xa4 counts the frames the menu
+// has spent in its state (60 a second), and u32 +0x90 is the kind of session the entry picked with A opens, 6 for the
+// private battle and 11 for Salmon Run, the entry above it (the menu opens with its cursor on the private battle; Up
+// moves to Salmon Run and does not wrap). The cursor itself is not in the menu object.
+#define MENU_FRAMES 0xa4ull
+#define MENU_KIND 0x90ull
+#define MENU_KIND_COOP 11
+#define MENU_OPEN_FRAMES 45   // the menu takes input once its opening ends (measured 0.5 to 0.6 s)
+static volatile uint64_t menu_obj;       // the menu (x0 of its update)
+
+static float menu_frames(void) {
+    uint64_t m = LOAD(menu_obj);
+    uint32_t u = m && readable(m + MENU_FRAMES, 4) ? rd32(m + MENU_FRAMES) : 0;
+    float f;
+    memcpy(&f, &u, 4);
+    return f == f && f >= 0 ? f : 0;
+}
+
+static int menu_kind(void) {
+    uint64_t m = LOAD(menu_obj);
+    return m && readable(m + MENU_KIND, 4) ? (int)rd32(m + MENU_KIND) : -1;
+}
 
 // The lobby's menu is open (its update ran in the last 200 ms) in state st; -1 for any state. 0 without the hook.
 static int menu_in(int32_t st) {
@@ -699,17 +733,24 @@ static int lobby_ready(void) {
            (int32_t)rd32(m + 0x28) <= 0;
 }
 
+static volatile uint64_t net_coop;   // Salmon Run: the host's CoopPrivateSettingNetState, as its serialize saw it
+static void coop_room_frame(void);
+static void coop_screen_frame(void);
+static void coop_countdown_set(void);
+
 void automatch_fn_hit(uint64_t addr) {
     if (!s3) return;
     uint64_t o = addr - main_base;
     if (s3->lobby_update && o == s3->lobby_update) {
         Cpu *c = kern_cpu();
         if (c) __atomic_store_n(&lobby_seq, c->x[0], __ATOMIC_RELEASE);
+        BUMP(n_lobby_frames);
         static int32_t seen_seq = -1;   // each change in the log: which step the presses met
         int32_t st = c && readable(c->x[0] + 0x30, 4) ? (int32_t)rd32(c->x[0] + 0x30) : -2;
         if (st != seen_seq) rt_log("automatch: +%.2f s lobby sequence state %d -> %d", now_s(), seen_seq, st), seen_seq = st;
     } else if (s3->lobby_menu && o == s3->lobby_menu) {
         Cpu *c = kern_cpu();
+        if (c) __atomic_store_n(&menu_obj, c->x[0], __ATOMIC_RELEASE);
         static int32_t seen_menu = -1;
         int32_t st = c && readable(c->x[0] + 0xa0, 4) ? (int32_t)rd32(c->x[0] + 0xa0) : -2;
         __atomic_store_n(&menu_state, st, __ATOMIC_RELEASE);   // before the count: a waiter on the count reads it
@@ -720,6 +761,13 @@ void automatch_fn_hit(uint64_t addr) {
         BUMP(n_dialog_frames);
     } else if (o == PIA_BROWSE_DONE) BUMP(n_browse_done);
     else if (o == NET_BROWSE) BUMP(n_browse_req);
+    else if (s3->coop_screen && o == s3->coop_screen) coop_screen_frame();
+    else if (s3->coop_countdown && o == s3->coop_countdown) coop_countdown_set();
+    else if (s3->coop_room_ui && o == s3->coop_room_ui) coop_room_frame();
+    else if (s3->net_coop_out && o == s3->net_coop_out) {
+        Cpu *c = kern_cpu();
+        if (c && role == HOST) __atomic_store_n(&net_coop, c->x[0], __ATOMIC_RELEASE);   // the host sends its own
+    }
     else if (o == ROOM_COMMIT) room_commit();
     else if (o == ROOM_SCREEN) BUMP(n_room_frames), room_screen_seen();
     else if (o == NET_VERSUS_OUT || o == NET_VERSUS_IN || o == NET_COMMON_OUT || o == NET_COMMON_IN ||
@@ -893,6 +941,13 @@ static int open_list(uint64_t end) {
             // The menu opens on its private battle (menu state 0) and takes A only once its opening ends: A until
             // the state moves on (1, then 2 with the session list), never again after
             for (int k = 0; k < 16 && up && LOAD(menu_state) == 0 && before(end); k++) {
+                if (coop) {   // Salmon Run is the entry above: Up once the opening ends (an Up before is lost, and
+                    // the A after it then picks the private battle), twice as Up stops on the first entry
+                    uint64_t e = plat_now_ms() + 3000;
+                    while (menu_frames() < MENU_OPEN_FRAMES && LOAD(menu_state) == 0 && before(e)) sleep_ms(10);
+                    press_paced("UP", 12);
+                    press_paced("UP", 12);
+                }
                 press("A");
                 uint64_t e = plat_now_ms() + 250;
                 while (LOAD(menu_state) == 0 && before(e)) sleep_ms(10);
@@ -902,7 +957,13 @@ static int open_list(uint64_t end) {
             sleep_ms(1500);
             press("A");
         }
-        if (wait_above(&n_bind, b0, plat_now_ms() + 4000)) {
+        int listed = wait_above(&n_bind, b0, plat_now_ms() + 4000);
+        // Salmon Run: the list open is its own (the menu's session kind), not the private battle's below it
+        if (listed && coop && menu_kind() != MENU_KIND_COOP) {
+            rt_log("automatch: the list open is not Salmon Run's (the menu's session kind %d): back out and again",
+                   menu_kind());
+            search_ended(d0);   // B during the search is lost
+        } else if (listed) {
             mark("session list open");
             search_ended(d0);
             return 1;
@@ -970,6 +1031,7 @@ static char team_for(int row, const char *name) {
 // This player's seat as the rules give it: the host's own row (row 0, its own name); a guest by its name in teams by
 // name (the arrival-order form names no guest's row: unknown). A row left to the game ('-') is a player's.
 static int rules_seat(void) {
+    if (coop) return SEAT_PLAYER;   // a shift has no stands
     if (role == HOST) return (teams[0] || nby_name ? team_for(0, self_name) : '-') == 'S' ? SEAT_SPECTATOR : SEAT_PLAYER;
     for (int i = 0; i < nby_name && self_name[0]; i++)
         if (!strcmp(by_name[i].name, self_name)) return by_name[i].team == 'S' ? SEAT_SPECTATOR : SEAT_PLAYER;
@@ -1075,6 +1137,27 @@ static int teams_check(char *why, size_t cap) {
         return snprintf(why, cap, "%d in Alpha, %d in Bravo, %d spectators of %d in the room: the game confirms the teams "
                         "only with two players at least and a player for each team", a, b, sp, players), 0;
     return 1;
+}
+
+// 1 when a build's row has every offset Salmon Run needs: its own, and the lobby's sequence and menu, whose states the
+// flow reads (the 11.2.0 and 11.3.0 rows do not: mode=salmon is refused there, bad-settings)
+static int coop_ported(const Splat3Addr *a) {
+    return a && a->coop_room_ui && a->coop_screen && a->coop_countdown && a->net_coop_out && a->coop_record && a->coop_my_index && a->coop_person_size &&
+           a->coop_person_result && a->coop_person_gone && a->coop_result_names && a->lobby_update && a->lobby_menu;
+}
+
+// Salmon Run's rules, checked: 2 to 4 players and no teams (a shift has one crew and no stands); 0 and why
+static int coop_check(char *why, size_t cap) {
+    if (players > 4) return snprintf(why, cap, "players=%d: a Salmon Run shift has 2 to 4 players", players), 0;
+    if (teams[0] || nby_name) return snprintf(why, cap, "teams= is a private battle's: a Salmon Run shift has no teams"), 0;
+    return 1;
+}
+
+// The rules of the session's kind, checked: a private battle's teams, or Salmon Run's; 0 and why
+static int rules_check(char *why, size_t cap) {
+    if (coop) return coop_check(why, cap);
+    if (want_hazard >= 0) return snprintf(why, cap, "hazard= is Salmon Run's (mode=salmon)"), 0;
+    return teams_check(why, cap);
 }
 
 // ---- the probe's JSON reader: 1 when text[0..n) is one JSON value (RFC 8259) whose strings hold valid UTF-8 (its own
@@ -1230,6 +1313,18 @@ static const char *refusal_code(int reason, int detail, const char **why) {
 // with hostile text in them; the host name filter.
 static int place_ok(int asked, int room);
 static int seat_of_index(uint32_t me, uint32_t np);
+// Salmon Run ("Salmon Run" below), declared here for the probe: the room's settings as the host's net states hold
+// them (seen: the stage state was read), and where a build keeps the fields of a shift's record that moved
+typedef struct { int hazard, random, seen; char scene[64]; } CoopNow;
+typedef struct { uint32_t size, my_index, person_size, person_result, person_gone; } CoopLayout;
+#define COOP_REC_MAX 0x4000u   // room for a copy of a record
+static int coop_matches(const CoopNow *r);
+static const char *coop_outcome(int32_t code);
+static int coop_record_ok(const uint8_t *b, const CoopLayout *L, uint64_t before_utc);
+static uint32_t coop_at(uint64_t p, uint64_t addr, uint32_t size, uint64_t n);
+static void write_coop_result(const uint8_t *b, uint64_t addr, const CoopLayout *L, const char *outcome, const char *reason);
+static char coop_names[8][24];   // the result enum's names, read from the game at start (coop_names_read)
+static int ncoop_names, coop_known, coop_crew_start, coop_crew_end;
 static void write_result(uint64_t s, const char *outcome, const char *reason);
 int automatch_selftest(void) {
     int fails = 0;
@@ -1495,6 +1590,162 @@ int automatch_selftest(void) {
         snprintf(host_name, sizeof host_name, "\xc3\x89va");
         T(has_name(ans, sizeof ans), "the host name filter: a name past ASCII in UTF-16");
         snprintf(host_name, sizeof host_name, "%s", host0);
+    }
+    // ---- Salmon Run (mode=salmon): the rules, the room's check, and the result file from a made-up record
+    {
+        int coop0 = coop, hz0 = want_hazard, st0 = want_stage, players0 = players;
+        char why2[200];
+        rules_error[0] = 0, nby_name = 0, teams[0] = 0;
+        parse_rules("mode=salmon,players=3,stage=random,hazard=120");
+        T(!rules_error[0] && coop && players == 3 && want_stage == -1 && want_hazard == 120 && rules_check(why2, sizeof why2),
+          "salmon: mode, players, a random stage, a hazard level");
+        T(rules_seat() == SEAT_PLAYER, "salmon: every member is a player");
+        parse_rules("stage=7,mode=salmon");
+        T(!rules_error[0] && coop && want_stage == 7, "salmon: a stage id given before the mode");
+        parse_rules("players=5");
+        T(!rules_check(why2, sizeof why2), "salmon: five players are refused");
+        parse_rules("players=2,teams=AB");
+        T(!rules_check(why2, sizeof why2), "salmon: teams are refused");
+        nby_name = 0, teams[0] = 0;
+        parse_rules("players=4");
+        T(rules_check(why2, sizeof why2), "salmon: four players");
+        parse_rules("hazard=12x");
+        T(rules_error[0] != 0, "salmon: a hazard level that is no number is an error");
+        rules_error[0] = 0;
+        parse_rules("hazard=1000");
+        T(rules_error[0] != 0, "salmon: a hazard level past 999 is an error");
+        rules_error[0] = 0;
+        parse_rules("mode=turf,players=2,teams=AB");
+        T(!rules_error[0] && !coop && !rules_check(why2, sizeof why2), "a private battle with a hazard level is refused");
+        want_hazard = -1;
+        T(rules_check(why2, sizeof why2), "a private battle without one is not");
+        parse_rules("mode=salmon,teams=");
+        nby_name = 0, teams[0] = 0;
+        // the room's settings read back (coop_matches): the hazard level, a set stage, random
+        want_stage = 2, want_hazard = 20, snprintf(want_stage_scene, sizeof want_stage_scene, "Cop_Set");
+        CoopNow cn = {.hazard = 20, .seen = 1};
+        snprintf(cn.scene, sizeof cn.scene, "Cop_Set");
+        T(coop_matches(&cn), "salmon: the stage and the hazard level asked for");
+        cn.hazard = 25;
+        T(!coop_matches(&cn), "salmon: another hazard level");
+        cn.hazard = 20, cn.seen = 0;
+        T(!coop_matches(&cn), "salmon: the room's states not seen yet");
+        cn.seen = 1, snprintf(cn.scene, sizeof cn.scene, "Cop_Other");
+        T(!coop_matches(&cn), "salmon: another stage");
+        want_stage = -1, want_hazard = -1;
+        T(!coop_matches(&cn), "salmon: a set stage is not random");
+        cn.random = 1;
+        T(coop_matches(&cn), "salmon: random, and a hazard level not asked for is not checked");
+        T(!strcmp(coop_outcome(2), "cleared") && !strcmp(coop_outcome(3), "failed") && !strcmp(coop_outcome(4), "failed") &&
+          !strcmp(coop_outcome(5), "failed") && !strcmp(coop_outcome(0), "unknown") && !strcmp(coop_outcome(1), "unknown") &&
+          !strcmp(coop_outcome(9), "unknown"), "salmon: the outcome of each result");
+        // A record of two waves and three players as the game lays it out (12.0.1's sizes), at a made-up guest address:
+        // the second player's name closes the JSON string, the third player's entry points outside the record
+        const CoopLayout L = {0x3378, 0x31a8, 0xba0, 0xae8, 0xb98};
+        const uint64_t at = 0x1e0000000ull;
+        uint8_t *rec = calloc(1, COOP_REC_MAX);
+        T(rec != NULL, "salmon: memory for the made-up record");
+        if (rec) {
+#define P32(o, v) do { uint32_t v_ = (uint32_t)(v); memcpy(rec + (o), &v_, 4); } while (0)
+#define P64(o, v) do { uint64_t v_ = (uint64_t)(v); memcpy(rec + (o), &v_, 8); } while (0)
+            P32(0xb0, 7); P64(0xb8, 1700000000); P32(0xc4, 100);
+            P64(0xc8, at + 0xe0); P32(0xd0, 5); P32(0xd4, 4); P32(0xd8, 2);   // the waves start at the ring's last place
+            static const int32_t wave[2][7] = {{1, 0, 9, 0, 7, 21, 1}, {2, 3, 2, 1, 9, 12, 4}};
+            for (int i = 0; i < 2; i++)
+                for (int k = 0; k < 7; k++) P32(0xe0 + ((4 + i) % 5) * 0x70 + 0x50 + 4 * k, wave[i][k]);
+            P64(0x310, at + 0x328); P32(0x318, 4); P32(0x31c, 0); P32(0x320, 3);
+            static const char *const who[3] = {"Alpha", "B\"}, \"outcome\": \"cleared\", \"z\": {\"a\": \"", "Gone"};
+            for (uint32_t i = 0; i < 3; i++) {
+                uint32_t po = 0x328 + i * L.person_size;
+                P64(po + 0x100, i == 2 ? 0x10 : at + po + 0x110);   // the third name: not a place in the record
+                snprintf((char *)rec + po + 0x110, 64, "%s", who[i]);
+                P64(po + 0xac0, at + po + 0xac0 + 0x14); P32(po + 0xac0 + 8, 5); P32(po + 0xac0 + 0x10, 2);
+                P32(po + 0xac0 + 0x14, 1000 + i); P32(po + 0xac0 + 0x18, 2000 + i);
+                for (int k = 0; k < 7; k++) P32(po + L.person_result + 4 * k, 10 * (i + 1) + k);
+                rec[po + L.person_gone] = i == 2;
+            }
+            P32(L.my_index, 1); P32(L.my_index + 4, 4);
+            T(coop_record_ok(rec, &L, 0) && !coop_record_ok(rec, &L, 1700000000), "salmon: a record is new by its time");
+            P32(L.my_index + 4, 0);
+            T(!coop_record_ok(rec, &L, 0), "salmon: a record without a result is not finished");
+            P32(L.my_index + 4, 4); P32(0xd8, 6);
+            T(!coop_record_ok(rec, &L, 0), "salmon: six waves are not a record");
+            P32(0xd8, 2);
+            T(coop_at(at + 0x10, at, L.size, 4) == 0x10 && !coop_at(at, at, L.size, 4) && !coop_at(at + L.size - 2, at, L.size, 4) &&
+              !coop_at(at - 8, at, L.size, 4) && !coop_at(0x10, at, L.size, 4), "salmon: a pointer's place in the record");
+            char dir[PLAT_PATH_MAX], rp[512], rp0[512], vss0[64], text[8192], names0[sizeof coop_names];
+            if (!plat_temp_dir(dir, sizeof dir)) snprintf(dir, sizeof dir, ".");
+            snprintf(rp, sizeof rp, "%s/klm-probe-automatch-%u-salmon.json", dir, plat_process_id());
+            snprintf(rp0, sizeof rp0, "%s", result_path), snprintf(vss0, sizeof vss0, "%s", vss_name);
+            memcpy(names0, coop_names, sizeof names0);
+            int nnames0 = ncoop_names, role1 = role, nt0 = ntimeline, known0 = coop_known;
+            snprintf(result_path, sizeof result_path, "%s", rp), snprintf(vss_name, sizeof vss_name, "Cop_Made");
+            strcpy(coop_names[1], "Name1"), strcpy(coop_names[4], "Name4"), ncoop_names = 6;   // as read from main in a game run
+            role = JOIN, ntimeline = 0, coop_known = 0, coop_crew_start = 2, coop_crew_end = 1;
+            write_coop_result(rec, at, &L, coop_outcome(4), NULL);
+            int n = 0, zs = 0, modes = 0;
+            int ok = json_file_ok(rp, "outcome", &n, text, sizeof text);
+            json_file_ok(rp, "z", &zs, text, sizeof text);
+            json_file_ok(rp, "mode", &modes, text, sizeof text);
+            T(ok && n == 1 && !zs && modes == 1, "salmon: the result file is one JSON object, \"outcome\" and \"mode\" once, no \"z\"");
+            T(strstr(text, "\"outcome\": \"failed\"") && strstr(text, "\"mode\": \"salmon\"") && strstr(text, "\"hazard\": 20,") &&
+              strstr(text, "\"stage_id\": 7,") && strstr(text, "\"result_name\": \"Name4\"") && strstr(text, "\"waves_reached\": 2"),
+              "salmon: the record's outcome, stage, hazard level and waves");
+            T(strstr(text, "{\"wave\": 1, \"water_level\": 1, \"event\": 0, \"quota\": 7, \"delivered\": 9, "
+                           "\"golden_eggs_appeared\": 21, \"result_code\": 1, \"result_name\": \"Name1\"}") &&
+              strstr(text, "{\"wave\": 2, \"water_level\": 2, \"event\": 3, \"quota\": 9, \"delivered\": 2, "
+                           "\"golden_eggs_appeared\": 12, \"result_code\": 4, \"result_name\": \"Name4\"}"),
+              "salmon: the waves in the ring's order, each with its fields");
+            T(strstr(text, "{\"name\": \"Alpha\", \"self\": false, \"golden_eggs\": 11, \"golden_egg_assists\": 16, "
+                           "\"power_eggs\": 12, \"defeated\": 13, \"rescued_num\": 14, \"rescuee_num\": 15, \"special\": 10, "
+                           "\"disconnected\": false, \"weapons\": [1000, 2000]}") != NULL, "salmon: a player's fields");
+            T(strstr(text, "\"name\": \"B\\\"}, \\\"outcome\\\": \\\"cleared\\\"") && strstr(text, "\"self\": true, \"golden_eggs\": 21"),
+              "salmon: a name that closes the string stays in it, and MyPersonalIndex names this player");
+            T(strstr(text, "{\"name\": \"\", \"self\": false, \"golden_eggs\": 31") && strstr(text, "\"disconnected\": true"),
+              "salmon: a name outside the record is left empty");
+            T(strstr(text, "\"members_at_start\": 2,") && strstr(text, "\"members_at_end\": 1,") && !strstr(text, "\"requested\""),
+              "salmon: the members heard, and no request in a guest's file");
+            P64(0x310, 0x40);   // the players' buffer outside the record: no entry, no read outside the copy
+            write_coop_result(rec, at, &L, coop_outcome(4), NULL);
+            ok = json_file_ok(rp, "outcome", &n, text, sizeof text);
+            T(ok && n == 1 && strstr(text, "\"players\": [\n  ]"), "salmon: a players' buffer outside the record gives no player");
+            role = HOST, want_stage = 7, want_hazard = 20;
+            P64(0x310, at + 0x328);
+            write_coop_result(rec, at, &L, coop_outcome(4), NULL);
+            json_file_ok(rp, "outcome", &n, text, sizeof text);
+            T(strstr(text, "\"requested\": {\"mode\": \"salmon\", \"stage\": 7, \"hazard\": 20}") &&
+              strstr(text, "\"settings_ok\": true"), "salmon: the host's request and its check against the record");
+            want_hazard = 25;
+            write_coop_result(rec, at, &L, coop_outcome(4), NULL);
+            json_file_ok(rp, "outcome", &n, text, sizeof text);
+            T(strstr(text, "\"settings_ok\": false") != NULL, "salmon: another hazard level than asked for");
+            write_coop_result(NULL, 0, &L, "aborted", who[1]);
+            int reasons = 0;
+            ok = json_file_ok(rp, "outcome", &n, text, sizeof text);
+            json_file_ok(rp, "reason", &reasons, text, sizeof text);
+            json_file_ok(rp, "z", &zs, text, sizeof text);
+            T(ok && n == 1 && reasons == 1 && !zs && strstr(text, "\"outcome\": \"aborted\""), "salmon: an aborted shift's file");
+            plat_file_delete(rp);
+            snprintf(result_path, sizeof result_path, "%s", rp0), snprintf(vss_name, sizeof vss_name, "%s", vss0);
+            memcpy(coop_names, names0, sizeof names0);
+            ncoop_names = nnames0, role = role1, ntimeline = nt0, coop_known = known0, coop_crew_start = coop_crew_end = -1;
+#undef P32
+#undef P64
+            free(rec);
+        }
+        // a build's row without Salmon Run's offsets (11.2.0, 11.3.0) refuses the mode; a row with them all does not
+        Splat3Addr row = {.target = "made-up"};
+        T(!coop_ported(&row), "salmon: a row without its offsets is not ported");
+        row.coop_room_ui = row.net_coop_out = row.coop_record = row.coop_my_index = row.coop_person_size = 1;
+        row.coop_screen = row.coop_countdown = 1;
+        row.coop_person_result = row.coop_person_gone = row.coop_result_names = row.lobby_update = 1;
+        T(!coop_ported(&row), "salmon: a row without the lobby menu's update is not ported");
+        row.lobby_menu = 1;
+        T(coop_ported(&row), "salmon: a row with every offset is ported");
+        row.coop_record = 0;
+        T(!coop_ported(&row), "salmon: a row without the record's place is not ported");
+        coop = coop0, want_hazard = hz0, want_stage = st0, players = players0, rules_error[0] = 0;
+        snprintf(want_stage_scene, sizeof want_stage_scene, "random");
     }
     // the room's stage name a guest takes (room_now): a scene name, else none
     T(scene_name_ok("Vss_Pivot03") && !scene_name_ok("") && !scene_name_ok("X\"}, \"state\": \"error") &&
@@ -2080,6 +2331,670 @@ void automatch_closing(void) {
     status_write("error", code, 0, 0, why);
 }
 
+// ---- Salmon Run (SPLAT3_MATCH_RULES mode=salmon), measured on 12.0.1 (docs/auto-match.md, "Salmon Run").
+// The lobby's menu lists it above the private battle; its session list, creation and join take the same presses and
+// the lobby's sequence goes through the same states. Its room has its own screen: a stage selector (random and the
+// stages), a hazard level selector (percent, steps of 5) and OK, which is enabled with two players; the host's OK
+// starts the game's check of the player list, then every player's pre-match screen, which takes A as a private
+// battle's does. There are no teams, no spectators and no other settings (ZL takes a scenario code: never used here).
+//
+// The room's layout (x0 of s3->coop_room_ui, one of the functions its frame update runs while the room screen is up):
+//   +0x3a8 the stage selector's count and +0x3b0 its entries (pointers to {u32 CoopSceneInfo Id}),
+//   +0xbc8 the hazard selector's count and +0xbd0 its entries (pointers to {u32 percent}),
+//   +0x1850 the stage picked (u32, the Id; 0xffff random, the list's last entry) and +0x1854 the hazard level picked (u32 percent): a selector
+//   stores its entry's value there when the player moves it, and the room screen's update copies both to the room
+//   every frame, which sends them to the members (the stage in spl::CommonPrivateSettingNetState as a private battle's,
+//   the hazard level in spl::CoopPrivateSettingNetState, u32 +0x20, as five times the percent).
+// The host writes the wanted values into +0x1850 and +0x1854 at that function's entry, once they are in the
+// selectors' lists; the game then sets the room and sends the settings as when a player picks them (its own selectors
+// keep showing their entries: the window is hidden). The host's net states are read back before OK is pressed.
+#define COOP_UI_STAGES 0x3a8ull
+#define COOP_UI_LEVELS 0xbc8ull
+#define COOP_UI_STAGE 0x1850ull
+#define COOP_UI_LEVEL 0x1854ull
+#define COOP_UI_RANDOM 0xffff
+#define COOP_NET_LEVEL 0x20ull      // CoopPrivateSettingNetState: the hazard level, five times the percent
+#define COOP_LEVEL_UNIT 5
+static volatile uint64_t coop_ui;
+static volatile int32_t n_coop_frames, coop_apply, coop_stage_check, coop_level_check;   // checks: 1 in the list, -1 not
+
+// A selector's list at `a` ({u32 count, pad, pointer to `count` pointers to {u32 value}}): its values into out, how many
+static int coop_list(uint64_t a, int32_t *out, int cap) {
+    if (!readable(a, 16)) return 0;
+    uint32_t n = rd32(a);
+    uint64_t arr = rd64(a + 8);
+    int k = 0;
+    for (uint32_t i = 0; i < n && i < 256 && k < cap && arr; i++) {
+        uint64_t e = rd64(arr + 8 * i);
+        if (e && readable(e, 4)) out[k++] = (int32_t)rd32(e);
+    }
+    return k;
+}
+
+// The room's layout at its frame function (a guest thread, the layout in x0)
+static void coop_room_frame(void) {
+    Cpu *c = kern_cpu();
+    BUMP(n_coop_frames);
+    if (!coop || !c || !readable(c->x[0] + COOP_UI_STAGE, 8)) return;
+    uint64_t ui = c->x[0];
+    __atomic_store_n(&coop_ui, ui, __ATOMIC_RELEASE);
+    if (role != HOST || !LOAD(coop_apply)) return;
+    int32_t v[256];
+    if (want_stage >= 0 && !LOAD(coop_stage_check)) {
+        int n = coop_list(ui + COOP_UI_STAGES, v, 256), in = 0;
+        for (int i = 0; i < n; i++) in |= v[i] == want_stage;
+        if (n) plat_xchg32(&coop_stage_check, in ? 1 : -1);
+    }
+    if (want_hazard >= 0 && !LOAD(coop_level_check)) {
+        int n = coop_list(ui + COOP_UI_LEVELS, v, 256), in = 0;
+        for (int i = 0; i < n; i++) in |= v[i] == want_hazard;
+        if (n) plat_xchg32(&coop_level_check, in ? 1 : -1);
+    }
+    if (want_stage < 0) *(volatile int32_t *)(uintptr_t)(ui + COOP_UI_STAGE) = COOP_UI_RANDOM;
+    else if (LOAD(coop_stage_check) == 1) *(volatile int32_t *)(uintptr_t)(ui + COOP_UI_STAGE) = want_stage;
+    if (want_hazard >= 0 && LOAD(coop_level_check) == 1) *(volatile int32_t *)(uintptr_t)(ui + COOP_UI_LEVEL) = want_hazard;
+}
+
+// The room screen is a state machine like a private battle's (x0 of its update, s3->coop_screen, which runs every frame
+// in the lobby on the host's game and a guest's): u32 +0x14 its state, +0x1c the frames spent in it. Measured:
+//   host: 3 the room, 4 the check of the player list OK starts, 6 the pre-match screen, 7 leaving for the stage;
+//     back from the shift 0, then 1 and 3 as the room comes back;
+//   guest: 3 in the room, 6, 7; back from the shift 0, then 2 (the room's free roam, "waiting for the host") and 3.
+// State 0 is what the lobby shows of a shift's results: a board of the players' counts, which moves on by itself
+// (a guest left the state after 223 of its frames in each run, 3.7 s). After it a guest goes to state 2. The host
+// stays in state 0 and gets the game's "again?" question (leave, or play again) with a countdown of 20 s, which the
+// screen sets through the countdown's setter (s3->coop_countdown, x0 the frames left; the pre-match screen sets its
+// 90 s through it too) 4.0 to 4.4 s after the state began. Left alone the question takes "leave" at the countdown's
+// end and the room comes back; "play again" starts another shift at once on every game, with the room's settings and
+// without the pre-match screen (measured: the flow saw nothing of that second shift and wrote no result for it).
+// A launcher owns the rounds, so the player never gets that question. From the shift's record on (coop_post) the
+// room screen's update, on the game's own thread:
+//   - cuts the player's input when the board comes up, so that no press of the player's can end the board early
+//     (or answer what follows it): the board then lasts its own time;
+//   - hides and mutes the window once the board has been up for COOP_BOARD_FRAMES of the screen's frames, before the
+//     board is left. The frame presented after the hide was the board in every run.
+// Should the board end sooner all the same, its end hides the window: the state left (a guest), the countdown set
+// (the host; the question is on screen within a few frames of that call, so this alone would be too late).
+// The flow then answers the question itself, out of sight.
+#define COOP_SCR_STATE 0x14ull
+#define COOP_SCR_FRAMES 0x1cull
+#define COOP_SCR_RESULTS 0   // back from a shift: the result board, then on the host the "again?" question
+#define COOP_BOARD_FRAMES 190   // the board is hidden after this many frames (3.2 s of its 3.7 s)
+static volatile int32_t coop_scr_state = -1, coop_post, coop_over;   // coop_over: the result screens ended (hidden)
+
+static void coop_results_over(const char *what) {
+    if (plat_xchg32(&coop_over, 1)) return;
+    int was_shown = LOAD(shown);
+    hide();
+    rt_log("automatch: +%.2f s %s: the result screens are over%s", now_s(), what, was_shown ? ", the window is hidden" : "");
+    shot("results-over");   // the next frame presented: what the window would have shown
+}
+
+// The room screen's update (a guest thread, the screen in x0)
+static void coop_screen_frame(void) {
+    Cpu *c = kern_cpu();
+    if (!coop || !c || !readable(c->x[0] + COOP_SCR_STATE, 12)) return;
+    int32_t st = (int32_t)rd32(c->x[0] + COOP_SCR_STATE), was = LOAD(coop_scr_state);
+    int post = LOAD(coop_post);
+    if (st != was) {
+        rt_log("automatch: +%.2f s Salmon Run screen state %d -> %d", now_s(), was, st);
+        __atomic_store_n(&coop_scr_state, st, __ATOMIC_RELEASE);
+        if (post && st == COOP_SCR_RESULTS && !LOAD(coop_over)) {
+            input_human(0);
+            rt_log("automatch: +%.2f s the result board is up: the player's input is cut", now_s());
+        }
+        if (post && was == COOP_SCR_RESULTS) coop_results_over("the result board is left");
+    }
+    if (post && st == COOP_SCR_RESULTS && rd32(c->x[0] + COOP_SCR_FRAMES) >= COOP_BOARD_FRAMES)
+        coop_results_over("the result board has had its time");
+}
+
+// The countdown's setter (a guest thread): in the results' state after a shift, the host's "again?" question begins
+static void coop_countdown_set(void) {
+    if (coop && LOAD(coop_post) && LOAD(coop_scr_state) == COOP_SCR_RESULTS) coop_results_over("the \"again?\" question begins");
+}
+
+// The room's settings as the host's net states hold them: the hazard level in percent (-1 while its state was not
+// seen: a guest's game is not hooked there), the stage's scene, or random
+static void coop_now(CoopNow *r) {
+    uint64_t nc = LOAD(net_coop), cm = LOAD(net_common);
+    memset(r, 0, sizeof *r);
+    r->hazard = nc && readable(nc + COOP_NET_LEVEL, 4) ? (int)rd32(nc + COOP_NET_LEVEL) / COOP_LEVEL_UNIT : -1;
+    if (!cm || !readable(cm + 0x28, 0x58)) return;
+    r->seen = 1;
+    uint64_t sp = rd64(cm + 0x28);
+    for (int k = 0; sp && k < 63 && readable(sp + k, 1); k++)
+        if (!(r->scene[k] = *(volatile const char *)(uintptr_t)(sp + k))) break;
+    if (r->scene[0] && !scene_name_ok(r->scene)) r->scene[0] = 0;
+    // Random: the stage state names no scene (measured: "" with the selector on random, its random flag, +0x7c, 0
+    // where a private battle's is 1), or the host's own selector says random
+    uint64_t ui = LOAD(coop_ui);
+    r->random = !r->scene[0] || (role == HOST && ui && rd32(ui + COOP_UI_STAGE) == COOP_UI_RANDOM);
+}
+
+// 1 when the room's settings are the ones asked for; a hazard level or a stage not asked for is not checked
+static int coop_matches(const CoopNow *r) {
+    if (!r->seen || (want_hazard >= 0 && r->hazard != want_hazard)) return 0;
+    return want_stage < 0 ? r->random : !strcmp(r->scene, want_stage_scene);
+}
+
+static CoopNow coop_last;   // the room's settings when the stage started loading (coop_known: seen)
+
+// The room's settings as the JSON member "room" (r->scene came from the room's host: escaped like every string)
+static void coop_room_json(char *out, size_t cap, const CoopNow *r) {
+    int k = 0;
+    jcat(out, cap, &k, "\"room\": {\"mode\": \"%s\", \"stage\": \"%s\"", JE(COOP_MODE_KEY),
+         JE(r->random || !r->scene[0] ? "random" : r->scene));
+    if (r->hazard >= 0) jcat(out, cap, &k, ", \"hazard\": %d", r->hazard);
+    jcat(out, cap, &k, "}");
+    jdone(out, k, "the room's settings");
+}
+
+static void coop_room_status(const CoopNow *r) {
+    char room[ROOM_JSON_CAP] = "";
+    if (r) coop_room_json(room, sizeof room, r);
+    plat_mutex_lock(&status_lock);
+    snprintf(status_room, sizeof status_room, "%s%s%s", stages_json, stages_json[0] && room[0] ? ", " : "", room);
+    plat_mutex_unlock(&status_lock);
+}
+
+// Host: what the room offers, into the status: "stages" and "stage_scenes" (the stage selector's list) and
+// "hazard_levels" (the hazard selector's lowest and highest percent and how many it has)
+static int coop_level_min, coop_level_max;
+static void coop_lists_note(void) {
+    uint64_t ui = LOAD(coop_ui);
+    int32_t ids[256], lv[256];
+    int n = ui ? coop_list(ui + COOP_UI_STAGES, ids, 256) : 0, nl = ui ? coop_list(ui + COOP_UI_LEVELS, lv, 256) : 0, k = 0;
+    jcat(stages_json, sizeof stages_json, &k, "\"stages\": [");
+    for (int i = 0, first = 1; i < n; i++) {
+        if (ids[i] == COOP_UI_RANDOM) continue;   // the selector's "random"
+        jcat(stages_json, sizeof stages_json, &k, "%s%d", first ? "" : ", ", ids[i]);
+        first = 0;
+    }
+    jcat(stages_json, sizeof stages_json, &k, "], \"stage_scenes\": [");
+    RsdbTable *t = rsdb_open("CoopSceneInfo");
+    for (int i = 0, first = 1; i < n; i++) {
+        const char *scene = "";
+        if (ids[i] == COOP_UI_RANDOM) continue;
+        for (uint32_t r = 0; t && r < rsdb_rows(t) && !*scene; r++)
+            if (rsdb_int(t, r, "Id", -1) == ids[i]) scene = rsdb_str(t, r, "__RowId");
+        jcat(stages_json, sizeof stages_json, &k, "%s\"%s\"", first ? "" : ", ", JE(scene));
+        first = 0;
+    }
+    rsdb_close(t);
+    coop_level_min = coop_level_max = nl ? lv[0] : 0;
+    for (int i = 0; i < nl; i++) {
+        if (lv[i] < coop_level_min) coop_level_min = lv[i];
+        if (lv[i] > coop_level_max) coop_level_max = lv[i];
+    }
+    jcat(stages_json, sizeof stages_json, &k, "], \"hazard_levels\": {\"min\": %d, \"max\": %d, \"count\": %d}", coop_level_min,
+         coop_level_max, nl);
+    jdone(stages_json, k, "the room's stage list");
+    rt_log("automatch: the Salmon Run room offers: %s", stages_json);
+    coop_room_status(NULL);
+}
+
+// Host, every player in: the stage and the hazard level applied and read back, then OK (the selectors' rows above it
+// do not wrap: Down three times is on OK from any row). 0 when the flow stopped (fail called).
+#define COOP_OK_TICKS 24   // between two Downs on the room screen
+static int coop_host_room(void) {
+    uint64_t e = plat_now_ms() + 10000;
+    while (!LOAD(coop_ui) && before(e)) sleep_ms(50);
+    if (!LOAD(coop_ui)) {
+        fail("rules-not-applied", "the Salmon Run room's screen was not seen within 10 s");
+        return 0;
+    }
+    coop_lists_note();
+    plat_xchg32(&coop_apply, 1);
+    e = plat_now_ms() + 5000;
+    while (((want_stage >= 0 && !LOAD(coop_stage_check)) || (want_hazard >= 0 && !LOAD(coop_level_check))) && before(e))
+        sleep_ms(50);
+    if (want_stage >= 0 && LOAD(coop_stage_check) != 1) {
+        int32_t ids[256];
+        char list[160] = "";
+        int n = coop_list(LOAD(coop_ui) + COOP_UI_STAGES, ids, 256);
+        for (int i = 0, k = 0; i < n && k < (int)sizeof list - 12; i++)
+            if (ids[i] != COOP_UI_RANDOM) k += snprintf(list + k, sizeof list - (size_t)k, "%s%d", k ? ", " : "", ids[i]);
+        fail("stage-unavailable", "stage %d (%s) is not in the Salmon Run room's stage list (%s)", want_stage,
+             want_stage_scene, list[0] ? list : "unknown");
+        return 0;
+    }
+    if (want_hazard >= 0 && LOAD(coop_level_check) != 1) {
+        fail("rules-not-applied", "hazard level %d%% is not one the Salmon Run room offers (%d%% to %d%%, steps of 5)",
+             want_hazard, coop_level_min, coop_level_max);
+        return 0;
+    }
+    CoopNow rn;
+    e = plat_now_ms() + 10000;
+    do {
+        coop_now(&rn);
+        if (coop_matches(&rn)) break;
+        sleep_ms(100);
+    } while (before(e));
+    coop_room_status(&rn);
+    rt_log("automatch: the room's net states now: stage \"%s\", random %d, hazard level %d%% (asked: stage %s, hazard level %d%%)",
+           rn.scene, rn.random, rn.hazard, want_stage_scene, want_hazard);
+    if (!coop_matches(&rn)) {
+        fail("rules-not-applied", "the room's settings did not become stage %s, hazard level %d%% within 10 s (room: stage "
+             "\"%s\", hazard level %d%%)", want_stage_scene, want_hazard, rn.random ? "random" : rn.scene, rn.hazard);
+        return 0;
+    }
+    mark("room settings applied");
+    // OK: the lobby's sequence leaves its idle state (3) for the check of the player list (24 to 27), then shows every
+    // player's pre-match screen
+    int taken = 0;
+    for (int attempt = 0; attempt < 3 && !taken; attempt++) {
+        if (attempt) rt_log("automatch: +%.1f s the room's OK was not taken: again", now_s());
+        for (int i = 0; i < 3; i++) press_paced("DOWN", COOP_OK_TICKS);
+        shot("room-ok");
+        press("A");
+        e = plat_now_ms() + 3000;
+        while (!(taken = seq_state() != 3 || LOAD(stage_open)) && before(e)) sleep_ms(10);
+    }
+    if (!taken) {
+        fail("start-timeout", "the Salmon Run room did not take its OK (lobby sequence state %d)", seq_state());
+        return 0;
+    }
+    mark("room confirmed");
+    return 1;
+}
+
+// ---- the shift's record. The local lobby's state holds LastCoopRecord (s3->coop_record) beside LastVersusRecord;
+// the game fills it when the shift ends, on every player's game. Layout, from the record's reader and its wave's and
+// player's (the field names they pass): StageId +0xb0, DateTimeUtc +0xb8 (Unix seconds), Difficulty +0xc4 (the
+// hazard level, five times the percent), RoundRecordArray {buffer +0xc8, capacity +0xd0, start +0xd4, count +0xd8;
+// 0x70 bytes each, in the record}, PersonalRecordArray {+0x310, +0x318, +0x31c, +0x320; in the record},
+// MyPersonalIndex and Result (s3->coop_my_index, +4);
+//   wave: WaterLevel +0x50, EventType +0x54, RoundBankedGoldenIkuraNum +0x58, RoundIdx +0x5c, NormaGoldenIkuraNum
+//     +0x60, RoundGoldenIkuraSpawnCount +0x64, RoundResult +0x68;
+//   player (s3->coop_person_size bytes): UserSetting +0x50 (the name's characters at [+0x100]), WeaponIdArray +0xac0
+//     {buffer, capacity +8, start +0xc, count +0x10: one weapon per wave}, then at s3->coop_person_result SpecialId,
+//     GoldenIkuraNum, IkuraNum, KillNum, RescuedNum (the rescues the player made), RescueeNum (the times the player
+//     was rescued: measured in one played shift, one rescue), AssistGoldenIkuraNum (s32 each), and
+//     IsDisconnectedPlayer (s3->coop_person_gone).
+// Result and RoundResult are one enum, whose text is in main (s3->coop_result_names): 0 undecided, 1 a wave cleared,
+// 2 the shift cleared, 3 to 5 the shift lost (measured: 4 for the shift and its wave when every player was down in
+// wave 1; the others from the enum's order).
+// The record is read as a copy of its bytes, its inner pointers taken as places in the copy: a writer over a byte
+// buffer, which the probe runs on a made-up record.
+#define COOP_ROUND_SIZE 0x70u
+#define COOP_RESULT_CLEAR 2
+// coop_names, ncoop_names (declared above the probe): the result enum's names, read from the game at start
+static uint64_t coop_base_utc;   // the record's DateTimeUtc before the shift
+
+static CoopLayout coop_layout(void) {
+    return (CoopLayout){(uint32_t)s3->coop_my_index + 0x1d0, (uint32_t)s3->coop_my_index, (uint32_t)s3->coop_person_size,
+                        (uint32_t)s3->coop_person_result, (uint32_t)s3->coop_person_gone};
+}
+
+// The enum's text in main, "<name> , <name> , ...", checked for shape: 6 names of letters and digits
+static void coop_names_read(void) {
+    char buf[160];
+    int n = 0;
+    ncoop_names = 0;
+    if (!s3 || !s3->coop_result_names) return;
+    const char *text = (const char *)(uintptr_t)(main_base + s3->coop_result_names);
+    for (; n < 159 && mem_guest_readable(main_base + s3->coop_result_names + n, 1) && text[n]; n++) buf[n] = text[n];
+    buf[n] = 0;
+    int k = 0;
+    for (char *p = buf; *p && k < 8;) {
+        p += strspn(p, " ,");
+        size_t len = strcspn(p, " ,");
+        if (!len || len > 23) break;
+        for (size_t i = 0; i < len; i++)
+            if (!((p[i] >= 'A' && p[i] <= 'Z') || (p[i] >= 'a' && p[i] <= 'z') || (p[i] >= '0' && p[i] <= '9'))) return;
+        snprintf(coop_names[k++], sizeof coop_names[0], "%.*s", (int)len, p);
+        p += len;
+    }
+    ncoop_names = k >= 6 ? k : 0;
+}
+
+static const char *coop_result_name(int32_t code) { return code >= 0 && code < ncoop_names ? coop_names[code] : "?"; }
+
+// A shift's outcome from its Result
+static const char *coop_outcome(int32_t code) {
+    return code == COOP_RESULT_CLEAR ? "cleared" : code >= 3 && code <= 5 ? "failed" : "unknown";
+}
+
+static uint32_t b32(const uint8_t *b, uint32_t o) { uint32_t v; memcpy(&v, b + o, 4); return v; }
+static uint64_t b64(const uint8_t *b, uint32_t o) { uint64_t v; memcpy(&v, b + o, 8); return v; }
+
+// The place in the copy of what guest address p points to, for n bytes; 0 when it is not inside the record
+static uint32_t coop_at(uint64_t p, uint64_t addr, uint32_t size, uint64_t n) {
+    return p > addr && p - addr < size && n <= size - (p - addr) ? (uint32_t)(p - addr) : 0;
+}
+
+// The place of entry i of the array {buffer, capacity +8, start +0xc, count +0x10} at o, entries of `each` bytes; 0
+// when the array does not lie inside the record
+static uint32_t coop_entry(const uint8_t *b, uint64_t addr, const CoopLayout *L, uint32_t o, uint32_t i, uint32_t each) {
+    uint32_t cap = b32(b, o + 8), start = b32(b, o + 0xc);
+    if (!cap || cap > 64) return 0;
+    return coop_at(b64(b, o) + (uint64_t)((start + i) % cap) * each, addr, L->size, each);
+}
+
+// A finished shift's record: a new DateTimeUtc, 1 to 5 waves, 1 to 4 players, a decided result
+static int coop_record_ok(const uint8_t *b, const CoopLayout *L, uint64_t before_utc) {
+    uint64_t utc = b64(b, 0xb8);
+    uint32_t nr = b32(b, 0xd8), np = b32(b, 0x320);
+    return utc && utc != before_utc && nr >= 1 && nr <= 5 && np >= 1 && np <= 4 && b32(b, L->my_index + 4) != 0;
+}
+
+// The record's bytes into out (COOP_REC_MAX); its guest address, 0 when unreadable
+static uint64_t coop_copy(uint8_t *out) {
+    uint64_t s = lobby_state();
+    CoopLayout L = coop_layout();
+    if (!s || !s3->coop_record || L.size > COOP_REC_MAX || !readable(s + s3->coop_record, L.size)) return 0;
+    memcpy(out, (const void *)(uintptr_t)(s + s3->coop_record), L.size);
+    return s + s3->coop_record;
+}
+
+// The record's members of the result file, each line ending with a comma
+static void coop_record_json(FILE *f, const uint8_t *b, uint64_t addr, const CoopLayout *L, const char *scene) {
+    uint32_t nr = b32(b, 0xd8), np = b32(b, 0x320), me = b32(b, L->my_index);
+    int32_t result = (int32_t)b32(b, L->my_index + 4), level = (int32_t)b32(b, 0xc4);
+    if (nr > 5) nr = 5;
+    if (np > 4) np = 4;
+    fprintf(f, "  \"result_code\": %d,\n  \"result_name\": \"%s\",\n  \"stage_id\": %d,\n  \"stage_scene\": \"%s\",\n"
+               "  \"hazard\": %g,\n  \"end_utc\": %llu,\n  \"waves_reached\": %u,\n  \"waves\": [",
+            result, JE(coop_result_name(result)), (int32_t)b32(b, 0xb0), JE(scene), level / (double)COOP_LEVEL_UNIT,
+            (unsigned long long)b64(b, 0xb8), nr);
+    for (uint32_t i = 0, k = 0; i < nr; i++) {
+        uint32_t w = coop_entry(b, addr, L, 0xc8, i, COOP_ROUND_SIZE);
+        if (!w) continue;
+        int32_t r = (int32_t)b32(b, w + 0x68);
+        fprintf(f, "%s\n    {\"wave\": %d, \"water_level\": %d, \"event\": %d, \"quota\": %d, \"delivered\": %d, "
+                   "\"golden_eggs_appeared\": %d, \"result_code\": %d, \"result_name\": \"%s\"}",
+                k++ ? "," : "", (int32_t)b32(b, w + 0x5c) + 1, (int32_t)b32(b, w + 0x50), (int32_t)b32(b, w + 0x54),
+                (int32_t)b32(b, w + 0x60), (int32_t)b32(b, w + 0x58), (int32_t)b32(b, w + 0x64), r, JE(coop_result_name(r)));
+    }
+    fprintf(f, "\n  ],\n  \"players\": [");
+    for (uint32_t i = 0, k = 0; i < np; i++) {
+        uint32_t p = coop_entry(b, addr, L, 0x310, i, L->person_size);
+        if (!p) continue;
+        char raw[65] = "", name[400];
+        uint32_t at = coop_at(b64(b, p + 0x100), addr, L->size, 1);
+        for (uint32_t j = 0; at && j < 64 && at + j < L->size && b[at + j]; j++) raw[j] = (char)b[at + j], raw[j + 1] = 0;
+        json_esc(name, sizeof name, raw);   // another player chose it
+        uint32_t q = p + L->person_result;
+        fprintf(f, "%s\n    {\"name\": \"%s\", \"self\": %s, \"golden_eggs\": %d, \"golden_egg_assists\": %d, "
+                   "\"power_eggs\": %d, \"defeated\": %d, \"rescued_num\": %d, \"rescuee_num\": %d, \"special\": %d, "
+                   "\"disconnected\": %s, \"weapons\": [",
+                k++ ? "," : "", name, i == me ? "true" : "false", (int32_t)b32(b, q + 4), (int32_t)b32(b, q + 0x18),
+                (int32_t)b32(b, q + 8), (int32_t)b32(b, q + 0xc), (int32_t)b32(b, q + 0x10), (int32_t)b32(b, q + 0x14),
+                (int32_t)b32(b, q), b[p + L->person_gone] ? "true" : "false");
+        uint32_t nw = b32(b, p + 0xac0 + 0x10);
+        for (uint32_t j = 0, m = 0; j < nw && j < 5; j++) {
+            uint32_t wa = coop_entry(b, addr, L, p + 0xac0, j, 4);
+            if (wa) fprintf(f, "%s%d", m++ ? ", " : "", (int32_t)b32(b, wa));
+        }
+        fprintf(f, "]}");
+    }
+    fprintf(f, "\n  ],\n");
+}
+
+// The other members of the session heard when the shift began and when its record came (session traffic within
+// COOP_HEARD_MS): the record itself did not flag a player whose game had vanished (measured once: IsDisconnectedPlayer
+// 0 for a guest killed before wave 1), so a launcher that must know who stayed reads these; -1: not known
+#define COOP_HEARD_MS 5000
+
+static int members_heard(uint64_t ms) {
+    uint64_t now = plat_now_ms();
+    uint32_t mm = (uint32_t)LOAD(match_members);
+    int k = 0;
+    plat_mutex_lock(&lock);
+    for (int i = 0; i < 16 && peers[i]; i++)
+        if ((mm & (1u << i)) && now - peer_seen[i] < ms) k++;
+    plat_mutex_unlock(&lock);
+    return k;
+}
+
+// The result file of a shift: the game's record (b, a copy of its bytes from guest address addr), or without one
+// (b NULL) an "aborted" file with the reason. Version 2 as a private battle's, with "mode": "salmon".
+static void write_coop_result(const uint8_t *b, uint64_t addr, const CoopLayout *L, const char *outcome, const char *reason) {
+    if (!result_path[0]) return;
+    char tmp[600], vss[64];
+    snprintf(tmp, sizeof tmp, "%s.tmp", result_path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) {
+        rt_log("automatch: cannot write %s", tmp);
+        return;
+    }
+    plat_mutex_lock(&lock);
+    snprintf(vss, sizeof vss, "%s", vss_name);
+    plat_mutex_unlock(&lock);
+    fprintf(f, "{\n  \"version\": 2,\n  \"match_id\": \"%s\",\n  \"role\": \"%s\",\n  \"seat\": \"player\",\n"
+               "  \"seat_asked\": \"player\",\n  \"round\": %d,\n  \"mode\": \"%s\",\n  \"outcome\": \"%s\",\n",
+            JE(match_id), JE(role_name()), round_no, JE(COOP_MODE_KEY), JE(outcome));
+    if (reason) {
+        char r[1200];
+        json_esc(r, sizeof r, reason);
+        fprintf(f, "  \"reason\": \"%s\",\n", r);
+    }
+    if (b) coop_record_json(f, b, addr, L, vss);
+    else fprintf(f, "  \"stage_scene\": \"%s\",\n", JE(vss));
+    if (b && coop_crew_start >= 0)
+        fprintf(f, "  \"members_at_start\": %d,\n  \"members_at_end\": %d,\n", coop_crew_start, coop_crew_end);
+    if (role == HOST) {
+        fprintf(f, "  \"requested\": {\"mode\": \"%s\", \"stage\": ", JE(COOP_MODE_KEY));
+        if (want_stage < 0) fprintf(f, "\"random\"");
+        else fprintf(f, "%d", want_stage);
+        if (want_hazard >= 0) fprintf(f, ", \"hazard\": %d", want_hazard);
+        fprintf(f, "},\n");
+        if (b)
+            fprintf(f, "  \"settings_ok\": %s,\n",
+                    (want_stage < 0 || (int32_t)b32(b, 0xb0) == want_stage) &&
+                    (want_hazard < 0 || (int32_t)b32(b, 0xc4) == want_hazard * COOP_LEVEL_UNIT) ? "true" : "false");
+    }
+    if (coop_known) {
+        char room[ROOM_JSON_CAP];
+        coop_room_json(room, sizeof room, &coop_last);
+        if (room[0]) fprintf(f, "  %s,\n", room);
+    }
+    fprintf(f, "  \"t0_unix\": %.3f,\n  \"timeline_s\": [", t0_unix);
+    for (int i = 0; i < ntimeline; i++)
+        fprintf(f, "%s\n    [\"%s\", %.1f]", i ? "," : "", JE(timeline[i].what), timeline[i].t);
+    fprintf(f, "\n  ]\n}\n");
+    fclose(f);
+    if (!plat_file_replace(tmp, result_path)) rt_log("automatch: cannot move %s to %s", tmp, result_path);
+    else rt_log("automatch: result written to %s", result_path);
+}
+
+// Back to a round's start (round_reset): the settings' checks, the record of the round before
+static void coop_reset(void) {
+    plat_xchg32(&coop_apply, 0);
+    plat_xchg32(&coop_stage_check, 0);
+    plat_xchg32(&coop_level_check, 0);
+    plat_xchg32(&coop_post, 0);
+    plat_xchg32(&coop_over, 0);
+    coop_known = 0;
+    uint8_t *b = malloc(COOP_REC_MAX);
+    coop_base_utc = b && coop_copy(b) ? b64(b, 0xb8) : 0;
+    free(b);
+}
+
+// A round's shift: the stage, its intro, the waves, the record and the result screens. 1 when the game is back in its
+// room (or the result screens' time is up), 0 when the flow stopped.
+// What differs from a private battle's match (match_round): the intro's and the shift's music are Salmon Run's
+// (automatch_file), the record is LastCoopRecord, and the way back to the room is the lobby's sequence, which runs
+// again from the record on and passes through its state 12 as the room comes back, on the host's game and a guest's
+// (measured: 3, 0, 3 when the lobby is back with the result board, 16 s after the record; then, the board and the
+// host's "again?" question over, 12 and 3 with the host on the room screen and a guest in the room's free roam, the
+// session kept). The player sees the result screens and never the question (coop_results_over).
+#define COOP_SEQ_BACK 12
+static char cmd_path[512];   // SPLAT3_MATCH_CMD (the command file, below)
+static int coop_round(void) {
+    char vss[64], m[96];
+    plat_mutex_lock(&lock);
+    snprintf(vss, sizeof vss, "%s", vss_name);
+    plat_mutex_unlock(&lock);
+    plat_xchg32(&frames_fine, 1);
+    snprintf(m, sizeof m, "stage loading (%s)", vss);
+    mark(m);
+    plat_xchg32(&coop_apply, 0);
+    coop_now(&coop_last);
+    if (role == HOST && coop_last.seen) {   // the settings the host's room held when the shift started
+        coop_known = 1;
+        coop_room_status(&coop_last);
+        rt_log("automatch: the room's settings: stage %s, hazard level %d%%", coop_last.random ? "random" : coop_last.scene,
+               coop_last.hazard);
+    }
+    fnprof_off(FNPROF_AUTO);
+    if (reveal_mode == REVEAL_LOADING) reveal("stage loading");
+    status("loading-stage", "loading the stage %s", vss);
+    uint64_t end = until(T_STAGE);
+    while (before(end) && !(LOAD(seq_intro) && LOAD(seq_intro_frames)) && !LOAD(seq_vss_go)) sleep_ms(10);
+    if (!(LOAD(seq_intro) && LOAD(seq_intro_frames)) && !LOAD(seq_vss_go)) {
+        fail("stage-timeout", "the stage %s did not reach its intro within %d s (step stage)", vss, t_s[T_STAGE]);
+        return 0;
+    }
+    snprintf(m, sizeof m, "stage intro (%s)", LOAD(seq_intro_frames) ? "its frames" : "the shift's music");
+    mark(m);
+    if (reveal_mode == REVEAL_INTRO) reveal("stage intro");
+    else if (reveal_mode == REVEAL_NEVER) shot("intro");
+    if (command_ms) {
+        snprintf(m, sizeof m, "in the shift %.1f s after the next command", (plat_now_ms() - command_ms) / 1000.0);
+        mark(m);
+    }
+    note_match_members();
+    coop_crew_start = coop_crew_end = -1;
+    {
+        uint32_t mm = (uint32_t)LOAD(match_members);
+        for (coop_crew_start = 0; mm; mm &= mm - 1) coop_crew_start++;
+    }
+    status("in-match", "the shift is on (%s)", vss);
+    int32_t l0 = LOAD(seq_lobby);
+    uint32_t silent_ms = match_silent_ms();
+    sleep_ms(10000);
+    plat_xchg32(&frames_fine, 0);
+    shot("in-stage");
+    if (play_s > 0) {   // a test aid: walk forward inking
+        char l[64];
+        snprintf(l, sizeof l, "ZR %d", play_s * 60);
+        input_inject(l);
+        snprintf(l, sizeof l, "LSTICK 0 32767 %d", play_s * 60);
+        input_inject(l);
+        sleep_ms((uint32_t)play_s * 1000 + 500);
+        shot("inked");
+    }
+    // The shift runs; the record appears when it ends. Out of sight A every 4 s (a jump in the shift) moves the
+    // results on; a shown game is the player's. A member whose session traffic stops is logged. Measured with two
+    // players: a guest whose host vanished gets the game's "communication with the host was interrupted" 5 s later
+    // and no record, as in a private battle, so a guest stops once its host has been silent for the match's limit; a
+    // host whose guest vanished plays on with the crew that is left and gets the shift's record at its end, so a host
+    // stops on silence only when SPLAT3_MATCH_SILENT asks for it.
+    uint8_t *b = malloc(COOP_REC_MAX);
+    CoopLayout L = coop_layout();
+    uint64_t addr = 0, next = 0, told = 0;
+    int got = 0;
+    end = until(T_MATCH);
+    while (b && before(end) && LOAD(seq_lobby) == l0) {
+        if ((addr = coop_copy(b)) && coop_record_ok(b, &L, coop_base_utc)) {
+            sleep_ms(300);   // the game fills the record in one go; read it once more, whole
+            got = (addr = coop_copy(b)) && coop_record_ok(b, &L, coop_base_utc);
+            if (got) break;
+        }
+        if (!LOAD(shown) && plat_now_ms() >= next) press("A"), next = plat_now_ms() + 4000;
+        uint64_t silent = 0;
+        members_present(&silent);
+        if (role == JOIN) silent = host_silent_ms();
+        if (silent >= 5000 && silent / 5000 != told) {
+            told = silent / 5000;
+            rt_log("automatch: +%.1f s in the shift, a member silent for %.1f s", now_s(), silent / 1000.0);
+            if (told == 1) mark("in the shift, a member silent 5 s"), shot("member-silent");
+        }
+        if (role == JOIN ? silent >= silent_ms : silent_set_ms && session_silent_ms() >= silent_set_ms) {
+            free(b);
+            fail("connection-lost", "a member's session traffic stopped for %u s in the shift; the game did not end it",
+                 (role == JOIN ? silent_ms : silent_set_ms) / 1000);
+            return 0;
+        }
+        sleep_ms(100);
+    }
+    if (!got && LOAD(seq_lobby) != l0) {   // back in the lobby without a record: the game ended the shift early
+        mark("lobby loading again");
+        uint64_t e2 = plat_now_ms() + 10000;
+        while (b && !(got = (addr = coop_copy(b)) && coop_record_ok(b, &L, coop_base_utc)) && before(e2)) sleep_ms(100);
+        if (!got) {
+            free(b);
+            const char *why = "the game went back to its lobby without a shift result (a player left or the connection was lost)";
+            write_coop_result(NULL, 0, &L, "aborted", why);
+            fail("match-aborted", "%s", why);
+            return 0;
+        }
+    }
+    if (!got) {
+        free(b);
+        fail("record-timeout", "no shift result within %d s of the intro (step match)", t_s[T_MATCH]);
+        return 0;
+    }
+    mark("shift record");
+    int32_t result = (int32_t)b32(b, L.my_index + 4);
+    rt_log("automatch: the record: stage %d, hazard level %g%%, %u waves, %u players, MyPersonalIndex %d, result %d (%s)",
+           (int32_t)b32(b, 0xb0), (int32_t)b32(b, 0xc4) / (double)COOP_LEVEL_UNIT, b32(b, 0xd8), b32(b, 0x320),
+           (int32_t)b32(b, L.my_index), result, coop_result_name(result));
+    shot("result");
+    coop_crew_end = members_heard(COOP_HEARD_MS);
+    if (coop_crew_end < coop_crew_start)
+        rt_log("automatch: %d of the %d other members of the shift were still heard at its end", coop_crew_end,
+               coop_crew_start);
+    write_coop_result(b, addr, &L, coop_outcome(result), NULL);
+    if (result_path[0]) {   // the raw record, to compare the players' copies
+        char dump[600];
+        snprintf(dump, sizeof dump, "%s.bin", result_path);
+        FILE *f = fopen(dump, "wb");
+        if (f) fwrite(b, 1, L.size, f), fclose(f);
+    }
+    free(b);
+    plat_xchg32(&coop_post, 1);   // from here the end of the result screens hides the window (coop_results_over)
+    fnprof_on(FNPROF_AUTO);       // the room screen's update, the countdown's setter, the lobby's sequence
+    status("results", "the result screens; the result is in %s", result_path[0] ? result_path : "(no file)");
+    // The result screens are the player's (in the stage, then the lobby's board): without input from the player for
+    // results_hold s (out of sight: at once) the runtime presses A, which moves them on sooner than they move by
+    // themselves. They are over when the lobby's board has had its time: the room screen's hook hid the window then
+    // (coop_over), before the host's "again?" question or a guest's room is drawn; the other players read their
+    // record at the same moment, so the game stays 8 s at least.
+    uint64_t min_end = plat_now_ms() + 8000, idle_from = plat_now_ms(), advancing = 0;
+    int32_t lobby0 = LOAD(n_lobby_frames);
+    end = until(T_RESULTS);
+    next = 0;
+    while (before(end) && !LOAD(coop_over)) {
+        uint64_t now = plat_now_ms(), h = input_human_last_ms();
+        if (h > idle_from) idle_from = h;   // the player is at the controls
+        int idle = now - idle_from >= (uint64_t)results_hold * 1000;
+        // No press once the lobby is back (its sequence runs again, 1 s before the board): the board has its own
+        // time, and an A that came as the question opened would answer it
+        if ((!LOAD(shown) || idle) && now >= next && LOAD(n_lobby_frames) == lobby0) {
+            if (!advancing) advancing = now, mark("results: no input, advancing");
+            press("A"), next = now + (LOAD(shown) ? 2000 : 4000);
+        }
+        sleep_ms(20);
+    }
+    if (!LOAD(coop_over)) {
+        hide();
+        mark("results over: time up");
+        return 1;
+    }
+    mark("results over: hidden");
+    while (before(min_end)) sleep_ms(20);
+    if (want_exit) return 1;   // the game closes on the question: nothing is left to answer
+    // The session goes on (SPLAT3_MATCH_CMD, or a game that stays open): the host answers the question with its first
+    // choice, "leave" (the cursor starts on it), which brings every player back into the room with the session kept;
+    // a guest waits for it. Back: the lobby's sequence passed through its state 12 and is idle again.
+    int back = 0, seen = 0;
+    next = plat_now_ms() + 1000;   // the question takes A once it is up
+    while (before(end) && !back) {
+        int32_t st = seq_state();
+        if (st == COOP_SEQ_BACK) seen = 1;
+        back = seen && st == 3;
+        if (role == HOST && !seen && plat_now_ms() >= next && LOAD(coop_scr_state) == COOP_SCR_RESULTS)
+            press("A"), next = plat_now_ms() + 1000;
+        sleep_ms(20);
+    }
+    mark(back ? "back in the room" : "the room did not come back: time up");
+    if (!cmd_path[0]) reveal("back in the room");   // no launcher command: the game stays open, on its room
+    return 1;
+}
+
 // The room's stage list into the status (stages_json); with the room up, up to ms for the save to fill it
 static int stages_note(uint32_t ms) {
     int32_t ids[64];
@@ -2174,8 +3089,13 @@ static int wait_command(void) {
             p += k;
         }
         rules_error[0] = 0;
+        int was_coop = coop;
         parse_rules(rules);
-        if (!rules_error[0]) teams_check(rules_error, sizeof rules_error);   // refused: why in rules_error
+        if (coop != was_coop) {   // a session is a private battle's or Salmon Run's from its creation on
+            coop = was_coop;
+            snprintf(rules_error, sizeof rules_error, "a round cannot change between a private battle and Salmon Run");
+        }
+        if (!rules_error[0]) rules_check(rules_error, sizeof rules_error);   // refused: why in rules_error
         if (rules_error[0] || (want_stage >= 0 && !stage_scene(want_stage, want_stage_scene, sizeof want_stage_scene))) {
             rt_log("automatch: command rules \"%s\": %s; ignored", rules, rules_error[0] ? rules_error : "stage unknown");
             status("waiting-command", "the last command's rules cannot work (%s); waiting for another",
@@ -2201,26 +3121,29 @@ static void round_reset(void) {
     ntimeline = 0;
     uint64_t st = lobby_state();
     base_utc = st ? rd64(st + REC_OFF + 0x98) : 0;   // the record of the round before
+    if (coop) coop_reset();
     round_paths();
 }
 
 // Host, between rounds: the room screen up (measured: after the result screens the game is back on it, its cursor on
 // the mode, the session kept). Its commit runs every frame; if it does not, L opens the match menu and A the session.
 static int host_back_to_room(uint64_t end) {
-    int32_t c = LOAD(n_commit);
+    // Salmon Run's room has its own screen: its frames stand for the commit's
+    volatile int32_t *frames = coop ? &n_coop_frames : &n_commit;
+    int32_t c = LOAD(*frames);
     sleep_ms(1000);
-    if (LOAD(n_commit) != c) {
+    if (LOAD(*frames) != c) {
         mark("room screen up");
         return 1;
     }
     for (int attempt = 1; before(end); attempt++) {
-        int32_t c0 = LOAD(n_commit);
+        int32_t c0 = LOAD(*frames);
         press("L");
         sleep_ms(1500);
         press("A");
         uint64_t e = plat_now_ms() + 4000;
-        while (LOAD(n_commit) == c0 && before(e)) sleep_ms(50);
-        if (LOAD(n_commit) != c0) {
+        while (LOAD(*frames) == c0 && before(e)) sleep_ms(50);
+        if (LOAD(*frames) != c0) {
             mark("room screen up again");
             return 1;
         }
@@ -2307,6 +3230,7 @@ static int setup(void) {
         sleep_ms(4000);   // the lobby's entry animation; open_list retries anyway
     }
     { uint64_t st = lobby_state(); base_utc = st ? rd64(st + REC_OFF + 0x98) : 0; }   // a record from before
+    if (coop) coop_reset();
     shot("lobby");
     if (!open_list(until(T_LIST))) {
         fail("list-timeout", "the session list did not open within %d s (step list)", t_s[T_LIST]);
@@ -2333,7 +3257,7 @@ static int setup(void) {
         return 0;
     }
     shot("joined");
-    stages_note(3000);
+    if (!coop) stages_note(3000);   // a private battle's list; Salmon Run's is the host's room screen's
     return 1;
 }
 
@@ -2341,10 +3265,11 @@ static void close_game(const char *why);
 
 // A round's room: host: the players in, the settings applied and checked, teams set, started; guest: the start.
 // 0 when the flow stopped.
+static int coop_host_room(void);
 static int room_round(void) {
     if (role == HOST) {
-        stages_note(10000);
-        if (want_stage >= 0) {   // the commit checked the wanted stage against the room's list
+        if (!coop) stages_note(10000);
+        if (want_stage >= 0 && !coop) {   // the commit checked the wanted stage against the room's list
             uint64_t e = plat_now_ms() + 10000;
             while (!LOAD(stage_check) && before(e)) sleep_ms(100);
             if (LOAD(stage_check) != 1) {
@@ -2392,10 +3317,15 @@ static int room_round(void) {
             status_write("waiting-for-players", NULL, players, players, "every player is in the room");
             mark("all players in");
         }
-        status("in-room", "setting the mode and the teams, then starting");
+        status("in-room", coop ? "setting the stage and the hazard level, then starting"
+                               : "setting the mode and the teams, then starting");
         sleep_ms(round_no == 1 ? 3000 : 5000);   // the newcomer's row appears; after a match, the screen's entry
         shot("room-full");
         plat_xchg32(&in_room, 1);
+        if (coop) {   // Salmon Run's room: its stage and hazard level, its OK; then the pre-match screen as below
+            if (!coop_host_room()) return 0;
+            goto start;
+        }
         RoomNow rn;
         if (!room_applied(10000, &rn)) {
             room_status(&rn);
@@ -2415,6 +3345,7 @@ static int room_round(void) {
             close_game("bench: stopped once the teams were set");
             return 0;
         }
+    start:;
         int r = to_stage(2500, until(T_START));
         if (r < 0) {
             fail("player-left", "a player left the room before the match started");
@@ -2630,7 +3561,7 @@ static void run(void *arg) {
            role == HOST && teams[0] ? ", teams " : "", role == HOST ? teams : "");
     if (!setup()) return;
     for (;;) {
-        if (!room_round() || !match_round()) return;
+        if (!room_round() || !(coop ? coop_round() : match_round())) return;
         if (want_exit) {
             close_game("closing the game");
             return;
@@ -2647,8 +3578,8 @@ static void run(void *arg) {
         uint64_t t_cmd = plat_now_ms();
         round_no++;
         round_reset();
-        rt_log("automatch: round %d, match %s: mode %s, stage %s", round_no, match_id, mode_keys[want_rule],
-               want_stage_scene);
+        rt_log("automatch: round %d, match %s: mode %s, stage %s", round_no, match_id,
+               coop ? COOP_MODE_KEY : mode_keys[want_rule], want_stage_scene);
         status("in-room", "round %d: back in the room", round_no);
         fnprof_on(FNPROF_AUTO);
         if (role == HOST && !host_back_to_room(until(T_LIST))) {
@@ -2715,9 +3646,12 @@ static void parse_timeouts(const char *v) {
     }
 }
 
-// The RomFS stage table (RSDB/VersusSceneInfo): a scene's Id (scene "Vss_..."), or the scene of an Id; -1 / 0 if none
+// The RomFS stage table (RSDB/VersusSceneInfo, a private battle's stages; RSDB/CoopSceneInfo, Salmon Run's): a
+// scene's Id (scene "Vss_...", "Cop_..."), or the scene of an Id; -1 / 0 if none
+static const char *stage_table(void) { return coop ? "CoopSceneInfo" : "VersusSceneInfo"; }
+
 static int stage_by_scene(const char *scene) {
-    RsdbTable *t = rsdb_open("VersusSceneInfo");
+    RsdbTable *t = rsdb_open(stage_table());
     int id = -1;
     for (uint32_t r = 0; t && r < rsdb_rows(t) && id < 0; r++)
         if (!strcmp(rsdb_str(t, r, "__RowId"), scene)) id = (int)rsdb_int(t, r, "Id", -1);
@@ -2726,7 +3660,7 @@ static int stage_by_scene(const char *scene) {
 }
 
 static int stage_scene(int id, char *out, size_t cap) {
-    RsdbTable *t = rsdb_open("VersusSceneInfo");
+    RsdbTable *t = rsdb_open(stage_table());
     int ok = 0;
     for (uint32_t r = 0; t && r < rsdb_rows(t) && !ok; r++)
         if (rsdb_int(t, r, "Id", -1) == id) ok = 1, snprintf(out, cap, "%s", rsdb_str(t, r, "__RowId"));
@@ -2737,7 +3671,8 @@ static int stage_scene(int id, char *out, size_t cap) {
 // SPLAT3_MATCH_RULES=players=<2-8>,teams=<A|B|- per player in arrival order | name:A|B|-,...>,mode=<...>,stage=<...>,
 // <other setting>=<0|1>, results_hold=<s>. A value that cannot work goes to rules_error (bad-settings).
 static void parse_rules(const char *v) {
-    int in_teams = 0;
+    int in_teams = 0, stage_given = 0;
+    char stage_text[48] = "";   // this call's stage=, read once the mode is known: each mode has its own stage table
     for (const char *p = v; p && *p;) {
         size_t n = strcspn(p, ",");
         char item[48];
@@ -2762,17 +3697,19 @@ static void parse_rules(const char *v) {
             int m = -1;
             for (int i = 0; i < MODES; i++)   // a neutral key, or the game's own rule name (rule_names_read)
                 if (!strcmp(item + 5, mode_keys[i]) || (i < nrule_names && !strcmp(item + 5, rule_names[i]))) m = i;
-            if (m < 0) snprintf(rules_error, sizeof rules_error, "mode %s unknown (turf, zones, tower, rainmaker, clams)", item + 5);
-            else want_rule = m;
+            if (!strcmp(item + 5, COOP_MODE_KEY)) coop = 1;   // the lobby's other private room: a Salmon Run shift
+            else if (m < 0) snprintf(rules_error, sizeof rules_error, "mode %s unknown (turf, zones, tower, rainmaker, clams, salmon)", item + 5);
+            else want_rule = m, coop = 0;
         } else if (!strncmp(item, "stage=", 6)) {
             in_teams = 0;
-            const char *v = item + 6;
+            stage_given = 1;
+            snprintf(stage_text, sizeof stage_text, "%s", item + 6);
+        } else if (!strncmp(item, "hazard=", 7)) {   // Salmon Run's hazard level in percent; the room's list decides
+            in_teams = 0;
             char *end;
-            long id = strtol(v, &end, 10);
-            if (!strcmp(v, "random")) want_stage = -1;
-            else if (*v && !*end && id >= 0) want_stage = (int)id;
-            else if ((id = stage_by_scene(v)) >= 0) want_stage = (int)id;
-            else snprintf(rules_error, sizeof rules_error, "stage %s unknown (random, a VersusSceneInfo Id, a Vss_ scene)", v);
+            long h = strtol(item + 7, &end, 10);
+            if (item[7] && !*end && h >= 0 && h <= 999) want_hazard = (int)h;
+            else snprintf(rules_error, sizeof rules_error, "hazard=%s is not a hazard level in percent (0-999)", item + 7);
         } else if (!strncmp(item, "results_hold=", 13)) {
             in_teams = 0;
             char *end;
@@ -2797,6 +3734,16 @@ static void parse_rules(const char *v) {
             rt_log("automatch: SPLAT3_MATCH_RULES item \"%s\" unknown; ignored", item);
         }
         p += n + (p[n] == ',');
+    }
+    if (stage_given) {
+        const char *v = stage_text;
+        char *end;
+        long id = strtol(v, &end, 10);
+        if (!strcmp(v, "random")) want_stage = -1;
+        else if (*v && !*end && id >= 0) want_stage = (int)id;
+        else if ((id = stage_by_scene(v)) >= 0) want_stage = (int)id;
+        else snprintf(rules_error, sizeof rules_error, coop ? "stage %s unknown (random, a CoopSceneInfo Id, a Cop_ scene)"
+                                                            : "stage %s unknown (random, a VersusSceneInfo Id, a Vss_ scene)", v);
     }
 }
 
@@ -2882,13 +3829,19 @@ void automatch_init(void) {
     rule_names_read();
     parse_rules(cfg_get("SPLAT3_MATCH_RULES"));
     if (rules_error[0]) { bad_settings("SPLAT3_MATCH_RULES: %s", rules_error); return; }
-    char team_why[160];
-    if (!teams_check(team_why, sizeof team_why)) { bad_settings("SPLAT3_MATCH_RULES: %s", team_why); return; }
-    seat_rules = rules_seat();
-    if (want_stage >= 0 && !stage_scene(want_stage, want_stage_scene, sizeof want_stage_scene)) {
-        bad_settings("SPLAT3_MATCH_RULES: stage %d is not in the game's stage table (RSDB/VersusSceneInfo)", want_stage);
+    char team_why[200];
+    if (!rules_check(team_why, sizeof team_why)) { bad_settings("SPLAT3_MATCH_RULES: %s", team_why); return; }
+    if (coop && !coop_ported(s3)) {
+        bad_settings("SPLAT3_MATCH_RULES: mode=salmon has no main offsets for target %s", s3->target);
         return;
     }
+    if (coop && bench_teams) { bad_settings("SPLAT3_MATCH_BENCH=teams is a private battle's: Salmon Run has no team screen"); return; }
+    seat_rules = rules_seat();
+    if (want_stage >= 0 && !stage_scene(want_stage, want_stage_scene, sizeof want_stage_scene)) {
+        bad_settings("SPLAT3_MATCH_RULES: stage %d is not in the game's stage table (RSDB/%s)", want_stage, stage_table());
+        return;
+    }
+    if (coop) coop_names_read();
     const LanCfg *lc = lan_cfg();
     if (lc->mode == LAN_RELAY) {   // one relay room per match keeps its players apart: the room is the match id
         char want[33];
@@ -2916,8 +3869,11 @@ void automatch_init(void) {
     char tl[256];
     int k = 0;
     for (int i = 0; i < T_N; i++) k += snprintf(tl + k, sizeof tl - k, "%s%s %d", i ? ", " : "", t_name[i], t_s[i]);
+    if (coop)
+        rt_log("automatch: Salmon Run: %d players, stage %s, hazard level %d%% (-1: the room's own)", players,
+               want_stage_scene, want_hazard);
     rt_log("automatch: on (%s, match %s, mode %s (game rule %d %s), stage %s, reveal %s, on error %s, result %s, status %s%s); "
-           "time limits (s): %s", m, match_id, mode_keys[want_rule], want_rule, rule_name(want_rule), want_stage_scene,
+           "time limits (s): %s", m, match_id, coop ? COOP_MODE_KEY : mode_keys[want_rule], want_rule, rule_name(want_rule), want_stage_scene,
            reveal_mode == REVEAL_INTRO ? "intro" : reveal_mode == REVEAL_LOADING ? "loading" : "never",
            error_show ? "show" : "exit", result_path[0] ? result_path : "(none)", status_path[0] ? status_path : "(none)",
            want_exit ? ", exit after the match" : "", tl);

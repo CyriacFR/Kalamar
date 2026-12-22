@@ -20,6 +20,8 @@ int list_match_options(void);              // --list-match-options (match_option
 #define SPECTATORS_VERIFIED_MAX 2
 #define SPECTATORS_VERIFIED_MODES "\"turf\", \"zones\""
 #define SPECTATOR_HOST_VERIFIED 1
+// SPLAT3_MATCH_RULES mode=salmon: the lobby's other private room, a Salmon Run shift (docs/auto-match.md "Salmon Run")
+#define SALMON_MODE_KEY "salmon"
 int automatch_selftest(void);              // --probe-automatch: the rules parser and the team rows, without the game
 // The window back ends (gfx_window_win.c, gfx_window_sdl.c): 1 when the window must open hidden (SPLAT3_MATCH: the
 // game stays out of sight until the match is presented). Asked once, when the window is made.

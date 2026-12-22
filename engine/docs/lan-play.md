@@ -12,7 +12,8 @@ play that mode together:
 
 Status: two copies on one PC played a whole private battle (Turf War, room, teams, match, results, back in the room)
 in lan mode on 127.0.0.2/8 and 127.0.0.3/8, and through the relay on 127.0.0.1 (room, teams and the match itself;
-section 7). The quickest way in is `KLM_START=lobby-lan` ([save-profile.md](save-profile.md), Start scene): the
+section 7), and whole Salmon Run shifts of two players through the relay (12.0.1; [auto-match.md](auto-match.md),
+"Salmon Run"). The quickest way in is `KLM_START=lobby-lan` ([save-profile.md](save-profile.md), Start scene): the
 game starts in the local lobby in LAN mode, and `L` opens the Private Battle / Salmon Run menu.
 
 ## 1. Safety: off by default, and an allowlist when on
@@ -104,7 +105,11 @@ functions main imports (`hostfn_add_override`, before the modules load); the 26 
 - lan mode: each guest socket is a non-blocking host UDP socket bound to the adapter's address and the port the game
   asked for, so the game is reachable at the address nifm reported, by another copy or (untested) a console.
   `SO_REUSEADDR` is recorded but not passed to Windows, whose `SO_REUSEADDR` lets a second socket take a bound unicast
-  port (FreeBSD's does not). ICMP port-unreachable reports are switched off (`SIO_UDP_CONNRESET`).
+  port (FreeBSD's does not). ICMP port-unreachable reports are switched off (`SIO_UDP_CONNRESET`). The sockets are
+  not inheritable: the runtime starts the shader translator with handle inheritance on, and a socket that process
+  inherited stayed bound after the game closed it, so the bind that follows the close when a session is created or
+  joined (section 3) failed with EADDRINUSE and the game showed its communication error (seen once, creating a Salmon
+  Run session while the translator ran for the room screen's shaders).
 - relay mode: guest sockets are virtual; a host thread keeps the relay session and queues arriving datagrams (128 per
   socket). The game's broadcasts are also handed to its own sockets, as a BSD stack does.
 - Blocking calls (a receive without `MSG_DONTWAIT`, `Poll` with a timeout, `SubmitNetworkRequestAndWait`, which waits
@@ -165,7 +170,21 @@ Measured with two copies on one PC (`KLM_NET_LOG=1`, Splatoon 3 11.2.0):
 - The session library needs the console's own errno values (it ends the session on FreeBSD's EAGAIN, section 4) and
   the `csrng` service.
 
-Not tried: a relay across the internet (latency), more than two players in a match (sessions of three and four
-members ran with spectators: [auto-match.md](auto-match.md)), Salmon Run, and a console on the same LAN.
+Salmon Run (12.0.1, two copies through the relay on 127.0.0.1; [auto-match.md](auto-match.md), "Salmon Run"):
+
+- The local lobby's menu lists Salmon Run above the private battle; its session list, session creation and join use
+  the same sockets and the same datagrams as a private battle's (one 325-byte search broadcast on 35000, then unicast
+  between the 49152 sockets), and a relay room carries a shift as it carries a match.
+- A save that only finished the first launch is enough: level 1, the Salmon Run tutorial never played.
+- When a guest's game vanishes in a shift the host's game plays on with the crew that is left and ends the shift
+  normally; when the host's vanishes, a guest gets "communication with the host was interrupted" 5 s later and, after
+  A, stands in the local lobby without a session.
+
+Not tried: a relay across the internet (latency), more than two players in a match or in a shift (sessions of three
+and four members ran with spectators: [auto-match.md](auto-match.md)), Salmon Run in lan mode, and a console on the
+same LAN. When Salmon Run was measured, lan mode between two copies on one PC could not be run at all on the test PC:
+`--probe-lan-peer` on 127.0.0.2/8 and 127.0.0.3/8 heard no broadcast (its own neither), with the main branch's build
+too, and a guest's search never reached the host; the cause was not looked for (nothing of the PC's network settings
+was changed).
 
 Automatic room entry and the match result for a launcher (`KLM_MATCH`): [auto-match.md](auto-match.md).

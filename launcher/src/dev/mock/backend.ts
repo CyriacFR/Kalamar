@@ -8,7 +8,8 @@
 //   &gl=<code>|zh-CN (a game language set in the settings file) &glfollow=windows &glfonts=0 (no extracted system fonts)
 //   &pop=0 (the servers do not publish their population)
 //   &login=out   &room=host|guest   &ticket=1   &match=found|run|stop|ended   &gs=<game state>
-//   &profile=incomplete|refused   &launchfail=incomplete|error   &pm=wait|fail|results   &wiz=existing
+//   &profile=incomplete|refused   &launchfail=incomplete|error   &pm=wait|fail|results|salmon   &wiz=existing
+//   &shift=1 (a private match's code is a Salmon Run shift's)   &salmon=0 (the engine cannot run Salmon Run)
 //   &ver=old (the installed game is the previous game version: "game update needed" on Play and in the community page)
 //   &match=draft&ds=you|them|vote|timeout|random|done|mode|auto (the stage draft, mock/draft.ts); &match=found&ds=waiting
 //   &spect=room|sit|old|watch|players|late|none (the stands, 1.1.7: mock/stands.ts)   &match=done (a decided match)
@@ -33,6 +34,9 @@
 //        set during the wait)   &upd=short|long|full (the game update offered on Play)   &atclose=1 (chosen for when
 //        the launcher closes)
 //   &dc=absent|off|closed|on|minimal|full|waiting|busy|refused (the Discord presence, Settings › Discord; see DC below)
+//   &coop=1 (1.1.16: the server offers cooperative matches: `rooms.coop`, a cooperative queue, the history's and the
+//        statistics' cooperative lines; with &salmon=0 the game cannot run them)   &room=coop (a cooperative room the
+//        player hosts)   &match=coop (a cooperative match being played)   &match=coopdone (one decided, `outcome.coop`)
 // Nothing here talks to the network or reads a file.
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import schemaJson from "../../../src-tauri/resources/settings-schema.json";
@@ -80,10 +84,13 @@ const S = {
   atclose: q.get("atclose") === "1",
   dc: q.get("dc"),
   // the engine's error of `match=stop` and `pm=fail` (default network-unavailable), and a room start the server refuses
-  // (`startfail=relay_capacity`: every relay full, 1.1.13)
+  // (`startfail=relay_capacity`: every relay full, 1.1.13; `startfail=incompatible`: members' games that cannot play
+  // the room, 1.1.16)
   code: q.get("code"),
   startfail: q.get("startfail"),
   wsave: q.get("wsave"),
+  // 1.1.16: the server offers cooperative matches (`&coop=1`, implied by `&room=coop` and `&match=coop|coopdone`).
+  coop: q.get("coop") === "1" || q.get("room") === "coop" || q.get("match") === "coop" || q.get("match") === "coopdone",
 };
 
 /** The engine's sentence for an error code of the mock (`&code=`). */
@@ -96,6 +103,12 @@ const ENGINE_REASON: Record<string, string> = {
 };
 const engineCode = () => S.code ?? "network-unavailable";
 
+/** 1.1.16: a room start a member's game cannot play (`&startfail=incompatible`): every such member named with what it
+ *  lacks, as the reference server sends it (Sacha's game cannot be given the room's stage, Pablo's lacks the mode). */
+const START_INCOMPATIBLE = {
+  kind: "protocol", code: "incompatible_game", status: 409, message: "Sacha's game cannot run these rules", details: [], fields: [], retry_after_s: null,
+  data: { players: [{ user_id: "u-3", missing: ["stage:Vss_Market01"] }, { user_id: "u-2", missing: ["mode:zones", "players:4"] }] },
+};
 /** 1.1.13: a room start when every relay of the server is full (`&startfail=relay_capacity`). */
 const RELAY_CAPACITY = {
   kind: "api", code: "relay_capacity", status: 503, message: "every relay of this server is full: try again in a moment", details: [], fields: [], retry_after_s: 30, data: null,
@@ -327,7 +340,46 @@ const meta: any = {
   result_policies: [{ id: "agree", name: L("Accord des joueurs", "Players agree", "Acuerdo de jugadores", "プレイヤーの合意"), summary: L("Le résultat compte si les rapports concordent.", "The result counts when the reports agree.", "El resultado cuenta si los informes coinciden.", "報告が一致すれば結果が記録されます。") }],
   queues: { penalties: { summary: L("Refuser une partie trouvée bloque les files quelques minutes, de plus en plus longtemps.", "Declining a found match blocks the queues for a few minutes, longer each time.", "Rechazar una partida bloquea las colas unos minutos, cada vez más.", "見つかった試合を断ると、数分間キューに入れません（回数ごとに延長）。"), cooldowns_s: [120, 600, 1800] } },
 };
-const FEATURES = ["rooms", "queues", "parties", "friends", "presence", "ratings", "leaderboards", "stats", "activities", "profiles", "badges", "series", "draft", "spectators", ...(S.pop ? ["population"] : [])];
+const FEATURES = ["rooms", "queues", "parties", "friends", "presence", "ratings", "leaderboards", "stats", "activities", "profiles", "badges", "series", "draft", "spectators", ...(S.pop ? ["population"] : []), ...(S.coop ? ["coop"] : [])];
+// 1.1.16: the cooperative rooms' declaration, as the reference server writes it (the difficulty levels offered).
+if (S.coop) {
+  meta.rooms.coop = {
+    format: "coop", modes: ["salmon"], players: { min: 2, max: 4 }, result_policy: "agree", requires: ["launcher:coop", "contract:2"],
+    options: [
+      { key: "difficulty", type: "integer", label: L("Difficulté", "Difficulty", "Dificultad", "難易度"), required: false, nullable: true, null_label: L("Celle du jeu", "Game's own", "La del juego", "ゲームの設定"), default: 100, choices: [50, 100, 150] },
+      { key: "password", type: "string", secret: true, label: L("Mot de passe (facultatif)", "Password (optional)", "Contraseña (opcional)", "パスワード（任意）") },
+    ],
+  };
+}
+/** 1.1.16: a cooperative match's participants, all in alpha. */
+function crew(state: string | null): any[] {
+  return [
+    { user: { id: "u-me", display_name: "Mira" }, member_name: "Mira", team: "alpha", role: "host", accept: "accepted", launched: true, status: state ? { state } : null, reported: state === "finished" },
+    { user: { id: "u-3", display_name: "Sacha" }, member_name: "Sacha", team: "alpha", role: "join", accept: "accepted", launched: true, status: state ? { state: state === "waiting-for-players" ? "joining" : state } : null, reported: state === "finished" },
+    { user: opponent, member_name: "Pablo", team: "alpha", role: "join", accept: "accepted", launched: true, status: state === "waiting-for-players" ? null : state ? { state } : null, reported: state === "finished" },
+  ];
+}
+const COOP_RULES = { format: "coop", teams: [3, 0], mode: "salmon", stage: null, difficulty: 100, rated: false, ladder: null };
+/** `&match=coopdone`: a decided cooperative match as the server sends it (no winner, no record of two teams). */
+function coopDone(): any {
+  const pl = (id: string, name: string, g: number, a: number, p: number, d: number, r: number, rr: number) => ({ user_id: id, name, disconnected: false, golden_eggs: g, golden_egg_assists: a, power_eggs: p, defeated: d, rescued_num: r, rescuee_num: rr, special: 1, weapons: ["1", "2", "3"] });
+  return {
+    id: "m-co", state: "completed", origin: { kind: "room", room_id: "r-2" }, rules: COOP_RULES, participants: crew("finished"), deadlines: {},
+    you: { user_id: "u-me", member_name: "Mira", team: "alpha", role: "host" },
+    outcome: {
+      decision: "agreed", counted: true, winner: null, rated: false, unrated_reason: null, record: null, rating_changes: [], rematch_id: null,
+      summary: { en: "Result confirmed by 3 of 3 reports.", fr: "Résultat confirmé par 3 rapports sur 3." },
+      players: crew("finished").map((p) => ({ user_id: p.user.id, verdict: "agreed" })),
+      coop: {
+        cleared: false, outcome: "failed", result_code: 4, mode: "salmon", stage_id: 2, stage_scene: "Cop_Pier00", difficulty: 100, waves_reached: 3, end_utc: now() - 40,
+        // the kept game heard two other members at the start, one at the end: a player's game left
+        members_at_start: 2, members_at_end: 1,
+        waves: [{ wave: 1, quota: 11, delivered: 14, result_code: 1 }, { wave: 2, quota: 13, delivered: 15, result_code: 1 }, { wave: 3, quota: 15, delivered: 16, result_code: 4 }],
+        players: [pl("u-me", "Mira", 17, 3, 812, 21, 4, 1), pl("u-3", "Sacha", 14, 2, 760, 18, 2, 3), pl("u-2", "Pablo", 14, 1, 655, 15, 1, 2)],
+      },
+    },
+  };
+}
 const opponent = user("u-2", "Pablo");
 function participants(state: string | null): any[] {
   return [
@@ -344,6 +396,8 @@ function liveMatch(): any {
   const watched = standsMatch(S.match, S.spect, S.gs);
   if (watched) return watched;
   if (S.match === "draft") return draftNow;
+  if (S.match === "coopdone") return coopDone();
+  if (S.match === "coop") return { id: "m-1", state: "running", origin: { kind: "room", room_id: "r-2" }, rules: COOP_RULES, participants: crew(S.gs), deadlines: {}, you: { user_id: "u-me", member_name: "Mira", team: "alpha", role: "host" } };
   if (S.match === "found" && S.ds) return { id: "m-1", state: "pending_accept", rules: { teams: [1, 1], mode: "turf", rated: true, stage: null }, draft: mockDraft("waiting"), participants: participants(null).map((p) => (p.user.id === "u-me" ? { ...p, accept: "pending" } : p)), deadlines: { accept: new Date(Date.now() + 18000).toISOString() }, origin: { kind: "queue" } };
   if (S.match === "found") return { id: "m-1", state: "pending_accept", rules: { teams: [1, 1], mode: "turf", rated: true, stage: "Vss_LanternHarbor" }, participants: participants(null).map((p) => (p.user.id === "u-me" ? { ...p, accept: "pending" } : p)), deadlines: { accept: new Date(Date.now() + 18000).toISOString() }, origin: { kind: "queue" } };
   if (S.match === "ended") return null;
@@ -388,13 +442,14 @@ function baseRunner(): any {
       env: [], status_path: null, result_path: null, result_uploaded: false, ask: q.get("ask") === "too-many" ? "too-many" : "not-joined", relay: "relay.openink.example.org:47313", ask_s: 90,
     };
   }
-  if (S.match !== "run" && S.match !== "stop") return null;
+  if (S.match !== "run" && S.match !== "stop" && S.match !== "coop") return null;
   const stop = S.match === "stop";
+  const coop = S.match === "coop";
   return {
     match_id: "m-1", phase: stop ? "failed" : "running", game_state: stop ? "error" : S.gs, code: stop ? engineCode() : null, reason: stop ? ENGINE_REASON[engineCode()] ?? "the engine stopped the match" : null,
     relay_ip: "203.0.113.7", role: "host", member_name: "Mira",
-    game: { state: stop ? "error" : S.gs, detail: stop ? "net: relay hello timed out" : null, since_ms: Date.now() - 34_000, present: 1, expected: 2, visible: ["in-match", "results"].includes(S.gs), limit_s: 180 },
-    env: [["SPLAT3_MATCH", "host"], ["SPLAT3_MATCH_ID", "m-1"], ["SPLAT3_LAN", "relay:203.0.113.7:47313"], ["SPLAT3_MATCH_RULES", "teams=1,1,mode=turf"]],
+    game: { state: stop ? "error" : S.gs, detail: stop ? "net: relay hello timed out" : null, since_ms: Date.now() - 34_000, present: 1, expected: coop ? 3 : 2, visible: ["in-match", "results"].includes(S.gs), limit_s: 180 },
+    env: [["SPLAT3_MATCH", "host"], ["SPLAT3_MATCH_ID", "m-1"], ["SPLAT3_LAN", "relay:203.0.113.7:47313"], ["SPLAT3_MATCH_RULES", coop ? "mode=salmon,players=3,hazard=100" : "teams=1,1,mode=turf"]],
     status_path: `${ROOT}\\userdata\\match\\status.json`, result_path: `${ROOT}\\userdata\\match\\result.json`, result_uploaded: false,
   };
 }
@@ -403,6 +458,18 @@ function room(): any {
 }
 function baseRoom(): any {
   if (!S.room) return null;
+  // 1.1.16: a cooperative room the player hosts: one crew, its difficulty level, the start needs Pablo ready.
+  if (S.room === "coop") {
+    return {
+      id: "r-2", code: "CQ7M-41", owner: "u-me", state: "open", options: { format: "coop", teams: [4, 0], mode: "salmon", stage: null, difficulty: 100 }, players: { min: 2, max: 4 },
+      has_password: false, closes_at: new Date(Date.now() + 3600_000).toISOString(),
+      members: [
+        { user: { id: "u-me", display_name: "Mira" }, team: "alpha", ready: false },
+        { user: { id: "u-3", display_name: "Sacha" }, team: "alpha", ready: true },
+        { user: opponent, team: "alpha", ready: false },
+      ],
+    };
+  }
   const host = S.room === "host";
   const owner = host || S.spect === "old" ? "u-me" : "u-3";
   return {
@@ -455,6 +522,17 @@ const queues = [
   { id: "q-4v4", order: 2, name: L("Équipe 4 contre 4", "Team 4 vs 4", "Equipos 4 contra 4", "チーム 4v4"), description: L("Matchs d'équipe non classés.", "Unranked team matches.", "Partidas de equipo sin clasificar.", "ランクなしのチーム戦。"), teams: [4, 4], min_teams: [2, 2], rated: false, selection: "rotation", pool: [{ mode: "turf", stage: null }], rotation: [{ starts_at: new Date(Date.now() - 1800_000).toISOString(), ends_at: new Date(Date.now() + 5400_000).toISOString(), pool: [{ mode: "turf", stage: "Vss_Garden02" }, { mode: "turf", stage: "Vss_SkatePark" }] }, { starts_at: new Date(Date.now() + 5400_000).toISOString(), ends_at: new Date(Date.now() + 12600_000).toISOString(), pool: [{ mode: "turf", stage: "Vss_MistStation" }, { mode: "turf", stage: "Vss_SaltDunes03" }] }], availability: { open: true }, estimated_wait_s: 180, searching: 5, eligible: true, party: { min: 1, max: 4 }, requirements: [] },
   { id: "q-cup", order: 3, name: L("Coupe du dimanche", "Sunday cup", "Copa del domingo", "日曜カップ"), teams: [2, 2], rated: true, selection: "fixed", pool: [{ mode: "tower", stage: "Vss_Lab00" }, { mode: "tower", stage: "Vss_Mystery02" }], availability: { open: false, windows: [{ starts_at: "2026-11-15T18:00:00Z" }] }, eligible: false, requirements: [{ id: "games", met: false, label: L("10 parties jouées", "10 games played", "10 partidas jugadas", "10試合プレイ") }] },
 ];
+// 1.1.16: a cooperative queue (one crew of 2 to 4, a difficulty level, never ranked); with &salmon=0 the player's game
+// cannot run it: the unmet requirement `coop`.
+if (S.coop) {
+  const runs = q.get("salmon") !== "0";
+  queues.push({
+    id: "q-crew", order: 4, name: L("Équipage", "Crew", "Tripulación", "クルー"), description: L("De deux à quatre joueurs contre le jeu.", "Two to four players against the game.", "De dos a cuatro jugadores contra el juego.", "2～4人でゲームに挑みます。"),
+    format: "coop", players: { min: 2, max: 4 }, difficulty: 100, teams: [4, 0], min_teams: [2, 0], rated: false, ladder: null, selection: "random", pool: [{ mode: "salmon", stage: null }],
+    availability: { open: true }, estimated_wait_s: 60, searching: 2, eligible: runs, party: { min: 1, max: 4 }, draft: null, spectators: null,
+    requirements: [{ id: "coop", met: runs, label: { en: "A launcher that runs cooperative matches", fr: "Un lanceur qui sait lancer les matchs coopératifs" } }],
+  } as any);
+}
 function state(): any {
   return {
     me, room: room(), room_invites: [], party: null, party_invites: [], match: liveMatch(),
@@ -510,8 +588,16 @@ function request(method: string, path: string, body?: any): any {
     if (p === "/v1/ladders") return { items: [{ id: "1v1", name: L("Duel", "Duel", "Duelo", "デュエル"), primary: true, season: { id: "s1", name: L("Saison 1", "Season 1", "Temporada 1", "シーズン1") } }, { id: "4v4", name: L("Équipe", "Team", "Equipo", "チーム") }] };
     if (/\/ratings$/.test(p)) return { items: [{ ladder: "1v1", display: "1 214", tier: { id: "gold", name: L("Or", "Gold", "Oro", "ゴールド"), color: "#e0b43b" }, progress: { value: 64, max: 100, label: L("64 / 100 vers Platine", "64 / 100 to Platinum", "64 / 100 hacia Platino", "プラチナまで 64 / 100") }, last_change: { delta: 14 } }] };
     if (/\/leaderboard$/.test(p)) return { columns: [{ key: "rank", type: "rank", label: L("#", "#", "#", "#") }, { key: "player", type: "player", label: L("Joueur", "Player", "Jugador", "プレイヤー") }, { key: "tier", type: "tier", label: L("Rang", "Tier", "Rango", "ランク") }, { key: "rating", type: "number", label: L("Cote", "Rating", "Puntuación", "レート") }], items: [["1", "Sacha", 1544], ["2", "Noor", 1490], ["3", "Mira", 1214], ["4", "Pablo", 1180]].map(([r, n, v], i) => ({ user_id: n === "Mira" ? "u-me" : `x${i}`, cells: { rank: r, player: { display_name: n }, tier: { id: "gold", name: L("Or", "Gold", "Oro", "ゴールド"), color: "#e0b43b" }, rating: v } })) };
-    if (/\/stats$/.test(p)) return { groups: [{ key: "all", label: L("Toutes les parties", "All matches", "Todas las partidas", "全試合"), fields: [{ key: "w", label: L("Victoires", "Wins", "Victorias", "勝利"), value: 23 }, { key: "l", label: L("Défaites", "Losses", "Derrotas", "敗北"), value: 17 }, { key: "k", label: L("Éliminations", "Splats", "Eliminaciones", "キル"), value: 214 }] }] };
+    if (/\/stats$/.test(p)) return { groups: [{ key: "all", label: L("Toutes les parties", "All matches", "Todas las partidas", "全試合"), fields: [{ key: "w", label: L("Victoires", "Wins", "Victorias", "勝利"), value: 23 }, { key: "l", label: L("Défaites", "Losses", "Derrotas", "敗北"), value: 17 }, { key: "k", label: L("Éliminations", "Splats", "Eliminaciones", "キル"), value: 214 }] },
+      // 1.1.16: the reference server's group of cooperative matches (English and French labels only, as it sends them).
+      ...(S.coop ? [{ key: "coop", label: { en: "Cooperative matches", fr: "Matchs coopératifs" }, fields: [{ key: "matches", label: { en: "Matches", fr: "Matchs" }, value: 6 }, { key: "cleared", label: { en: "Cleared", fr: "Réussis" }, value: 2 }] }] : [])] };
     if (/\/matches$/.test(p)) return { items: [
+      // 1.1.16: two cooperative matches (cleared, not cleared) and a void one: no win or loss, no statistics line
+      ...(S.coop ? [
+        { match_id: "m-co", ended_at: "2026-11-13T02:10:00Z", rules: { format: "coop", teams: [3, 0], mode: "salmon", rated: false }, team: "alpha", result: "none", stats: null, rating_delta: null, coop: { cleared: false, waves_reached: 3, difficulty: 100, stats: { golden_eggs: 17, golden_egg_assists: 3, power_eggs: 812, defeated: 21 } } },
+        { match_id: "m-cc", ended_at: "2026-11-13T01:40:00Z", rules: { format: "coop", teams: [2, 0], mode: "salmon", rated: false }, team: "alpha", result: "none", stats: null, rating_delta: null, coop: { cleared: true, waves_reached: 3, difficulty: 50, stats: { golden_eggs: 24, power_eggs: 1031 } } },
+        { match_id: "m-cv", ended_at: "2026-11-13T01:05:00Z", state: "void", rules: { format: "coop", teams: [2, 0], mode: "salmon", rated: false }, team: "alpha", result: "none", stats: null, rating_delta: null },
+      ] : []),
       // 1.1.11: two matches decided by forfeit (no record: no statistics), then the usual ones
       ...(S.match === "forfeit" ? [
         { match_id: "m-ff", ended_at: "2026-11-13T01:10:00Z", rules: { teams: [1, 1], mode: "turf", rated: true }, team: "alpha", result: "win", stats: null, rating_delta: 12, forfeit: { reason: "left", team: "bravo", players: [{ user_id: "u-2" }] } },
@@ -525,8 +611,9 @@ function request(method: string, path: string, body?: any): any {
     if (/\/v1\/activities\//.test(p)) return { title: L("Coupe du dimanche", "Sunday cup", "Copa del domingo", "日曜カップ"), state: "upcoming", revision: 1, sections: [{ type: "text", text: L("16 places, élimination directe.", "16 seats, single elimination.", "16 plazas, eliminación directa.", "16枠、トーナメント。") }] };
     return {};
   }
-  if (method === "POST" && p === "/v1/rooms") { S.room = "host"; return room(); }
+  if (method === "POST" && p === "/v1/rooms") { S.room = body?.options?.format === "coop" ? "coop" : "host"; return room(); }
   if (method === "POST" && /\/v1\/rooms\/[^/]+\/start$/.test(p) && S.startfail === "relay_capacity") throw RELAY_CAPACITY;
+  if (method === "POST" && /\/v1\/rooms\/[^/]+\/start$/.test(p) && S.startfail === "incompatible") throw START_INCOMPATIBLE;
   // 1.1.7: into the stands (refused when an older launcher plays), a place from the list.
   if (method === "PUT" && /\/v1\/rooms\/[^/]+\/members\//.test(p)) {
     if (S.spect === "old" && body?.team === "spectator") throw OLD_REFUSAL;
@@ -541,13 +628,34 @@ function request(method: string, path: string, body?: any): any {
 
 // ---- private match by code (relay-only server) ------------------------------------------------------------------
 const PM_CODE = "KLM3-7HQ2M-4XRTP-9KD3W-QZ8NB";
-const pmPlan = (round = 0): any => ({ code: PM_CODE, spec: { relay_ip: "203.0.113.20", relay_port: 47313, room: "ROOM7H", round, host: "Mira", players: 2, mode: "turf" }, match_id: "pm-7h2q", relay: "203.0.113.20", rules: "teams=1,1", verified: true, own_code: false, relay_resolved: null, relay_known: q.get("relay") !== "unknown" });
-const pmRun = () => ({ match_id: "pm-7h2q", role: "host", code: PM_CODE, started_at: MATCH_START, status_path: "", result_path: "", log_path: `${ROOT}\\userdata\\logs\\match.log`, host: "Mira", players: 2, mode: "turf" });
+// A Salmon Run shift: &shift=1 (a shift's code on Join, its result with &pm=salmon), &salmon=0 (the engine cannot run
+// one: the mode is not offered, a shift's code asks for a game update).
+const SHIFT = q.get("shift") === "1" || S.pm === "salmon";
+const SALMON_CAPS = q.get("salmon") === "0" ? { supported: false, players_min: 2, players_max: 4, hazard_min: 5, hazard_max: 200, hazard_step: 5, verified_players_max: 2, stages: {} }
+  : { supported: true, players_min: 2, players_max: 4, hazard_min: 5, hazard_max: 200, hazard_step: 5, verified_players_max: 2, stages: S.stages === "none" ? {} : { Cop_Pier00: "The Pier" } };
+const pmPlan = (round = 0, req?: any): any => {
+  const shift = req ? req.mode === "salmon" : SHIFT;
+  const players = req?.players ?? (shift ? 3 : 2);
+  const hazard = shift ? req?.hazard ?? 35 : null;
+  return {
+    code: shift ? "KLM5-7HQ2M-4XRTP-9KD3W-QZ8NB" : PM_CODE, spec: { relay_ip: "203.0.113.20", relay_port: 47313, room: "ROOM7H", round, host: "Mira", players, mode: req?.mode ?? (shift ? "salmon" : "turf"), hazard },
+    match_id: "pm-7h2q", relay: "203.0.113.20", rules: shift ? `mode=salmon,players=${players},stage=random,hazard=${hazard}` : "teams=1,1", verified: !shift && (req?.mode ?? "turf") === "turf", own_code: false, relay_resolved: null, relay_known: q.get("relay") !== "unknown",
+  };
+};
+const pmRun = () => ({ match_id: "pm-7h2q", role: "host", code: PM_CODE, started_at: MATCH_START, status_path: "", result_path: "", log_path: `${ROOT}\\userdata\\logs\\match.log`, host: "Mira", players: SHIFT ? 3 : 2, mode: SHIFT ? "salmon" : "turf" });
 function pmPoll(): any {
   const st = S.pm === "fail" ? { state: "error", error: engineCode(), reason: ENGINE_REASON[engineCode()] ?? "relay unreachable", detail: "net: relay hello timed out" } : { state: S.gs, error: null, reason: null, detail: null };
-  return { run: pmRun(), game: game, status: { match_id: "pm-7h2q", role: "host", since_unix: now() - 20, present: 1, expected: 2, visible: false, pid: 18440, source: "file", ...st }, result_ready: S.pm === "results", elapsed_s: 75 };
+  return { run: pmRun(), game: game, status: { match_id: "pm-7h2q", role: "host", since_unix: now() - 20, present: 1, expected: 2, visible: false, pid: 18440, source: "file", ...st }, result_ready: S.pm === "results" || S.pm === "salmon", elapsed_s: 75 };
 }
-const pmResult = () => ({
+const shiftPlayer = (name: string, self: boolean, golden_eggs: number, golden_egg_assists: number, power_eggs: number, defeated: number, rescued_num: number, rescuee_num: number) =>
+  ({ name, self, team: "", paint: 0, kills: 0, assists: 0, deaths: 0, specials: 0, disconnected: false, golden_eggs, golden_egg_assists, power_eggs, defeated, rescued_num, rescuee_num });
+const shiftResult = () => ({
+  match_id: "pm-7h2q", role: "host", error: null, reason: null, mode: "salmon", stage_scene: "Cop_Pier00", end_utc: now() - 10, duration_s: 0, win_team: null, winner: "",
+  teams: [], players: [shiftPlayer("Mira", true, 14, 2, 912, 11, 3, 1), shiftPlayer("Pablo", false, 9, 3, 1040, 8, 1, 2), shiftPlayer("Lou", false, 11, 0, 768, 6, 0, 1)],
+  outcome: "failed", my_team: null, hazard: 35, waves_reached: 3, members_at_start: 2, members_at_end: 2,
+  waves: [{ wave: 1, quota: 12, delivered: 15, golden_eggs_appeared: 22, result_code: 1, result_name: "Result1" }, { wave: 2, quota: 14, delivered: 14, golden_eggs_appeared: 20, result_code: 1, result_name: "Result1" }, { wave: 3, quota: 16, delivered: 5, golden_eggs_appeared: 18, result_code: 4, result_name: "Result4" }],
+});
+const pmResult = () => S.pm === "salmon" ? shiftResult() : ({
   match_id: "pm-7h2q", role: "host", error: null, reason: null, mode: "turf", stage_scene: "Vss_Docks00", end_utc: now() - 10, duration_s: 183, win_team: 0, winner: "Alpha",
   teams: [{ team: "Alpha", paint_points: 1043, turf_permille: 562 }, { team: "Bravo", paint_points: 811, turf_permille: 391 }],
   players: [{ name: "Mira", self: true, team: "Alpha", paint: 1043, kills: 6, assists: 2, deaths: 3, specials: 2, disconnected: false }, { name: "Pablo", self: false, team: "Bravo", paint: 811, kills: 3, assists: 1, deaths: 6, specials: 1, disconnected: false }],
@@ -747,7 +855,7 @@ export async function handle(cmd: string, args: any): Promise<any> {
     case "proto_erase": S.login = "out"; return overview();
     case "proto_request": return request(args.method, args.path, args.body);
     case "proto_runner": return runner();
-    case "proto_engine": return { listed: true, note: null, caps: { contract_versions: [1, 2], rounds: true }, names: { stages: S.stages === "none" ? {} : { Vss_Docks00: "Les Docks" }, modes: {} } };
+    case "proto_engine": return { listed: true, note: null, caps: { contract_versions: [1, 2], rounds: true, coop: SALMON_CAPS.supported ? { mode: "salmon", players_min: 2, players_max: 4 } : null }, names: { stages: S.stages === "none" ? {} : { Vss_Docks00: "Les Docks" }, modes: {} }, salmon: SALMON_CAPS };
     case "proto_game_check": return S.ver
       ? { level: "too_old", outdated: true, installed_commit: "4cb0304", bundled_commit: "4cb0304", note: null, old_version: "11.3.0", needed_version: "12.0.1" }
       : { level: "ok", outdated: false, installed_commit: "4cb0304", bundled_commit: "4cb0304", note: null, old_version: null, needed_version: "12.0.1" };
@@ -755,7 +863,7 @@ export async function handle(cmd: string, args: any): Promise<any> {
     case "proto_set_background": case "proto_disconnect": case "proto_forget": case "proto_pick_loadout": case "proto_open_link": return null;
     case "proto_confirm_launch": S.match = args.start ? "run" : "ended"; return null;
     case "proto_weapon_ready": setTimeout(weaponDone, 10); return null;
-    case "match_create": return pmPlan();
+    case "match_create": return pmPlan(0, args.request);
     case "match_parse": return pmPlan();
     case "match_next_round": return pmPlan(1);
     case "match_start": return pmRun();
