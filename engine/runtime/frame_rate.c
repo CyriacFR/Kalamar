@@ -168,7 +168,8 @@ uint64_t frame_step_cap_ns(void) {
     double hz = limit_hz ? limit_hz : gfx_window_refresh_hz();
     if (hz < LIMIT_MIN_HZ) hz = 60;   // display rate unknown (no window yet)
     if (hz > LIMIT_MAX_HZ) hz = LIMIT_MAX_HZ;
-    return (uint64_t)(1e9 / hz + 0.5);
+    // Round the minimum period up so an exact tick boundary is never stepped early.
+    return (uint64_t)ceil(1e9 / hz);
 }
 
 // The frame rate the limit gives, for the performance overlay: the setting, the monitor's rate for "display", 60 at
@@ -281,7 +282,13 @@ static void world_clock(double dt, double step) {
         return;
     }
     if (!step_word) step = dt > STEP_MAX_S ? STEP_MAX_S : dt;   // whole-vsync steps: the display time stands in
-    atomic_store_explicit(&world_us, w + (int64_t)(step * 1e6 + 0.5), memory_order_relaxed);
+    // Keep fractional microseconds across frames. Rounding every 30 Hz step to
+    // 33333 us makes an input due at 100 ms miss the third frame.
+    static double remainder_us;
+    double elapsed_us = step * 1e6 + remainder_us;
+    int64_t whole_us = (int64_t)(elapsed_us + 0.5);
+    remainder_us = elapsed_us - whole_us;
+    atomic_store_explicit(&world_us, w + whole_us, memory_order_relaxed);
 }
 
 void frame_step_present(uint64_t display_ns, int interval) {
