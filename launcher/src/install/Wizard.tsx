@@ -432,17 +432,20 @@ export default function Wizard({ reinstall, onExit, firstRun }: { reinstall?: bo
 function PlanView({ plan, req, agree, setAgree, advanced, onBack, onStart }: {
   plan: InstallPlan; req: InstallRequest; agree: boolean; setAgree: (v: boolean) => void; advanced: boolean; onBack: () => void; onStart: () => void;
 }) {
-  const { w } = useW();
+  const { w, has } = useW();
   const missingTools = plan.tools.filter((t) => !t.path);
   const downloads = plan.downloads.filter((d) => advanced || d.needed);
   // Agreeing is asked only when something would be installed on the system (never with the portable tools): the
   // Install button is then the agreement.
   const ok = agree || !plan.needs_prereqs;
   const portable = plan.toolchain === "portable";
+  const system = plan.toolchain === "system";
+  // Linux names a tool its own way where the Windows text says another version.
+  const toolName = (id: string) => w(system && has(`tool.${id}.system`) ? `tool.${id}.system` : `tool.${id}`);
   return (
     <div className="wiz-body">
       <h1 id="wiz-title" className="display wiz-title">{w("wiz.plan.title")}</h1>
-      <p className="wiz-lead">{w(portable ? "wiz.plan.lead2" : "wiz.plan.lead")}</p>
+      <p className="wiz-lead">{w(portable ? "wiz.plan.lead2" : system ? "wiz.plan.lead3" : "wiz.plan.lead")}</p>
       {plan.existing && (
         <div className="notice notice-ok"><IconCheck width="1.2em" height="1.2em" />
           <span>{w(plan.needs_files ? "wiz.plan.update.files" : "wiz.plan.update.nofiles")} {w("wiz.plan.update.safe")}</span>
@@ -460,9 +463,14 @@ function PlanView({ plan, req, agree, setAgree, advanced, onBack, onStart }: {
       <dl className="plan-facts">
         <div><dt>{w("wiz.plan.fact.time")}</dt><dd>{w("wiz.plan.fact.time.v", { min: Math.max(1, Math.round(plan.eta / 60)) })}</dd></div>
         <div><dt>{w("wiz.plan.fact.disk")}</dt><dd>{w("wiz.plan.fact.disk.v", { need: gb(plan.disk_needed), final: gb(plan.footprint) })}<span className="muted"> · {w("wiz.plan.fact.free", { free: gb(plan.disk_free) })}</span></dd></div>
-        <div><dt>{w("wiz.plan.fact.tools")}</dt><dd>{portable ? w(plan.download_bytes > 0 ? "wiz.plan.fact.tools.portable" : "wiz.plan.fact.tools.inplace", { mb: Math.round(plan.download_bytes / 1e6) }) : missingTools.length ? w("wiz.plan.fact.tools.v", { list: missingTools.map((t) => w(`tool.${t.id}`).split(" (")[0]).join(", ") }) : w("wiz.plan.fact.tools.ok")}</dd></div>
+        <div><dt>{w("wiz.plan.fact.tools")}</dt><dd>{portable ? w(plan.download_bytes > 0 ? "wiz.plan.fact.tools.portable" : "wiz.plan.fact.tools.inplace", { mb: Math.round(plan.download_bytes / 1e6) }) : system && plan.missing_packages.length ? w("wiz.plan.fact.tools.missing") : missingTools.length ? w("wiz.plan.fact.tools.v", { list: missingTools.map((t) => toolName(t.id).split(" (")[0]).join(", ") }) : w("wiz.plan.fact.tools.ok")}</dd></div>
       </dl>
       {plan.needs_admin && <div className="notice notice-info"><IconInfo width="1.2em" height="1.2em" /><span>{w("wiz.plan.admin")}</span></div>}
+      {system && plan.missing_packages.length > 0 && (
+        <div className="notice notice-info"><IconInfo width="1.2em" height="1.2em" />
+          <span>{w("wiz.plan.packages.system", { list: plan.missing_packages.join(", ") })}</span>
+        </div>
+      )}
 
       <div className="card">
         <h2 className="card-title">{w("wiz.plan.downloads")}</h2>
@@ -484,16 +492,16 @@ function PlanView({ plan, req, agree, setAgree, advanced, onBack, onStart }: {
           <div className="card">
             <h2 className="card-title">{w(portable ? "wiz.plan.tools2" : "wiz.plan.tools")}</h2>
             {portable && <p className="ok-text"><IconCheck width="1.1em" height="1.1em" /> {w("wiz.plan.tools.portable", { dir: plan.tools_dir })}</p>}
-            {!portable && !plan.needs_prereqs && <p className="ok-text"><IconCheck width="1.1em" height="1.1em" /> {w("wiz.plan.tools.allok")}</p>}
+            {!portable && !plan.needs_prereqs && plan.missing_packages.length === 0 && <p className="ok-text"><IconCheck width="1.1em" height="1.1em" /> {w("wiz.plan.tools.allok")}</p>}
             <ul className="wiz-tools">
               {plan.tools.map((t) => (
                 <li key={t.id}>
                   <span className={`pill ${t.path ? "pill-ok" : "pill-bad"}`}>{t.path ? w("wiz.plan.tool.present") : w("wiz.plan.tool.install", { id: t.winget })}</span>
-                  <span>{w(`tool.${t.id}`)}</span>
+                  <span>{toolName(t.id)}</span>
                 </li>
               ))}
             </ul>
-            {plan.missing_packages.length > 0 && <p className="hint">{w("wiz.plan.packages", { list: plan.missing_packages.join(", ") })}</p>}
+            {!system && plan.missing_packages.length > 0 && <p className="hint">{w("wiz.plan.packages", { list: plan.missing_packages.join(", ") })}</p>}
             <ul className="wiz-list small">
               <li>{w("wiz.plan.disk.need2", { need: gb(plan.disk_needed, 1), free: gb(plan.disk_free), final: gb(plan.footprint, 1) })}</li>
               <li>{w("wiz.plan.ram", { ram: plan.ram == null ? "?" : Math.round(plan.ram / 2 ** 30), jobs: plan.jobs })}</li>

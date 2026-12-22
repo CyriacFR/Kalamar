@@ -98,13 +98,17 @@ pub fn previous_games(install: &Path) -> Vec<(&'static PreviousVersion, PathBuf)
 pub fn previous_game(install: &Path) -> Option<(&'static PreviousVersion, PathBuf)> {
     let games = previous_games(install);
     let n = games.len();
-    games.into_iter().enumerate().max_by_key(|(i, (_, p))| (p.join("build").join("splat3.exe").is_file(), last_save(p), n - i)).map(|(_, g)| g)
+    games.into_iter().enumerate().max_by_key(|(i, (_, p))| (p.join("build").join(crate::installer::exe_name(crate::installer::GAME_STEM)).is_file(), last_save(p), n - i)).map(|(_, g)| g)
 }
 
-/// When the save of a game folder was last written (its newest file in `userdata\profile\save`).
+/// When the save of a game folder was last written.
 fn last_save(game: &Path) -> Option<std::time::SystemTime> {
-    let rd = std::fs::read_dir(crate::install::save_dir(game)).ok()?;
-    rd.flatten().filter_map(|e| std::fs::symlink_metadata(e.path()).ok()).filter(|m| m.is_file()).filter_map(|m| m.modified().ok()).max()
+    save_written(&crate::install::userdata_dir(game).join("profile"))
+}
+
+/// `root` is the game folder of a previous version in the install `install`.
+pub fn is_previous_game_of(install: &Path, root: &Path) -> bool {
+    previous_games(install).iter().any(|(_, p)| p.as_os_str().eq_ignore_ascii_case(root.as_os_str()))
 }
 
 /// A symbolic link, a junction or any other reparse point: something that may lead out of the folder it is in.
@@ -126,44 +130,173 @@ pub const DERIVED_CACHES: [&str; 11] =
     ["shader-cache", "pipeline-cache.bin", "pipeline-keys.bin", "pipeline-use.bin", "shader-answers.bin", "shader-programs.bin", "shader-prepared.bin",
      "shader-preparation.json", "driver-cache", "game-answers.bin", "game-programs.bin"];
 
+/// The parts of a profile folder that hold one save together: the committed save (`save/<uid>`), the commits that wait to
+/// be swapped in (`save-tx`), and the identity that names `<uid>`. They are carried as one: `save-tx/ready-<n>` outranks
+/// the committed save at the next start, so one left from an earlier copy would bring back an older save.
+const SAVE_DIRS: [&str; 2] = ["save", "save-tx"];
+const SAVE_UID: &str = "account.uid";
+/// In `save-tx`, what is no save yet: the working copy of a run and an unfinished staging copy.
+const SAVE_UNCOMMITTED: [&str; 2] = ["work", "new"];
+/// The end of the name of a file being copied ([`copy_file`]).
+const PART: &str = ".carry-part";
+
 /// Copies what the player made in the old game folder (`userdata*`: saves, profile, logs, the second player's folder)
-/// into the new one, never overwriting a file the new one already has and never following a link; the derived caches
-/// ([`DERIVED_CACHES`]) stay behind. Returns the number of files copied and the links skipped.
+/// into the new one, never following a link; the derived caches ([`DERIVED_CACHES`]) stay behind. It may run again over
+/// its own earlier copy (an update that stopped and goes on days later, the old game played meanwhile): what is newer in
+/// the old folder replaces it, what is newer in the new folder stays. Anything that cannot be read is an error, since the
+/// old folder is deleted afterwards. Returns the number of files copied and the links skipped.
 pub fn carry_user_data(from_game: &Path, to_game: &Path) -> std::io::Result<(u64, u64)> {
     let (mut files, mut skipped) = (0u64, 0u64);
-    for e in std::fs::read_dir(from_game)?.flatten() {
+    for e in std::fs::read_dir(from_game)? {
+        let e = e?;
         let name = e.file_name();
         if !name.to_string_lossy().to_ascii_lowercase().starts_with("userdata") {
             continue;
         }
-        let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
+        let m = std::fs::symlink_metadata(e.path())?;
         if is_link(&m) || !m.is_dir() {
             skipped += 1;
             continue;
         }
-        copy_tree(&e.path(), &to_game.join(&name), true, &mut files, &mut skipped)?;
+        let (from, to) = (e.path(), to_game.join(&name));
+        let (from_profile, to_profile) = (from.join("profile"), to.join("profile"));
+        let save_settled = carry_save(&from_profile, &to_profile, &mut files, &mut skipped)?;
+        let skip = |p: &Path| {
+            let (dir, name) = (p.parent().unwrap_or(p), p.file_name().unwrap_or_default().to_string_lossy());
+            if dir == from {
+                DERIVED_CACHES.iter().any(|c| name.eq_ignore_ascii_case(c))
+            } else if dir == from_profile {
+                save_settled && (SAVE_DIRS.contains(&&*name) || name == SAVE_UID)
+            } else {
+                p == from_profile.join("save-tx").join(SAVE_UNCOMMITTED[0])
+            }
+        };
+        copy_tree(&from, &to, &skip, &mut files, &mut skipped)?;
     }
     Ok((files, skipped))
 }
 
-fn copy_tree(from: &Path, to: &Path, top: bool, files: &mut u64, skipped: &mut u64) -> std::io::Result<()> {
+/// Carries the save of one profile folder as a whole: the one of `from` replaces the one of `to` when it was written
+/// later (or `to` has none). `false`: both are as old (a copy that may have stopped half-way) or there is none, and the
+/// files missing in `to` are left to the ordinary copy.
+fn carry_save(from: &Path, to: &Path, files: &mut u64, skipped: &mut u64) -> std::io::Result<bool> {
+    let real_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !is_link(&m));
+    let link = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| is_link(&m));
+    if !real_dir(from) || SAVE_DIRS.iter().any(|d| link(&from.join(d))) {
+        return Ok(false);
+    }
+    // A player's own link in the new folder leads to a save kept elsewhere: not this function's to replace.
+    if link(to) || SAVE_DIRS.iter().any(|d| link(&to.join(d))) {
+        return Ok(true);
+    }
+    match save_written(from).cmp(&save_written(to)) {
+        std::cmp::Ordering::Less => return Ok(true),
+        std::cmp::Ordering::Equal => return Ok(false),
+        std::cmp::Ordering::Greater => {}
+    }
+    // Copied beside first, so a copy that fails (a full disk) leaves the save in place as it was.
+    let fresh = to.join("save-carry");
+    if fresh.exists() {
+        remove_tree_no_follow(&fresh)?;
+    }
+    let uncommitted = from.join("save-tx").join(SAVE_UNCOMMITTED[0]);
+    let copied = SAVE_DIRS.iter().filter(|d| real_dir(&from.join(d))).try_for_each(|d| copy_tree(&from.join(d), &fresh.join(d), &|p| p == uncommitted, files, skipped));
+    if let Err(e) = copied {
+        let _ = remove_tree_no_follow(&fresh);
+        return Err(e);
+    }
+    // Stopped anywhere below, `to` holds an older save than `from` or a part of the same one: the next run ends the work.
+    for d in SAVE_DIRS.iter().rev().map(|d| to.join(d)).filter(|d| d.exists()) {
+        remove_tree_no_follow(&d)?;
+    }
+    if from.join(SAVE_UID).is_file() {
+        copy_file(&from.join(SAVE_UID), &to.join(SAVE_UID))?;
+        *files += 1;
+    }
+    for d in SAVE_DIRS.iter().filter(|d| fresh.join(d).exists()) {
+        std::fs::rename(fresh.join(d), to.join(d))?;
+    }
+    std::fs::remove_dir(&fresh)?;
+    Ok(true)
+}
+
+/// When the save of a profile folder was last written: its newest committed file. `None`: it has no save.
+fn save_written(profile: &Path) -> Option<std::time::SystemTime> {
+    fn newest(dir: &Path, skip: &[&str]) -> Option<std::time::SystemTime> {
+        let real = std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && !is_link(&m));
+        let rd = if real { std::fs::read_dir(dir).ok()? } else { return None };
+        rd.flatten()
+            .filter(|e| !skip.iter().any(|s| e.file_name() == *s) && !e.file_name().to_string_lossy().ends_with(PART))
+            .filter_map(|e| {
+                let m = std::fs::symlink_metadata(e.path()).ok()?;
+                if m.is_dir() && !is_link(&m) { newest(&e.path(), &[]) } else if m.is_file() { m.modified().ok() } else { None }
+            })
+            .max()
+    }
+    newest(&profile.join(SAVE_DIRS[0]), &[]).max(newest(&profile.join(SAVE_DIRS[1]), &SAVE_UNCOMMITTED))
+}
+
+/// Copies the tree `from` into `to`, except what `skip` names: a file `to` has stays, unless the one of `from` is newer.
+fn copy_tree(from: &Path, to: &Path, skip: &dyn Fn(&Path) -> bool, files: &mut u64, skipped: &mut u64) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
-    for e in std::fs::read_dir(from)?.flatten() {
-        if top && DERIVED_CACHES.iter().any(|c| e.file_name().to_string_lossy().eq_ignore_ascii_case(c)) {
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if skip(&src) {
             continue;
         }
-        let (src, dst) = (e.path(), to.join(e.file_name()));
-        let Ok(m) = std::fs::symlink_metadata(&src) else { continue };
+        let m = std::fs::symlink_metadata(&src)?;
         if is_link(&m) {
             *skipped += 1;
         } else if m.is_dir() {
-            copy_tree(&src, &dst, false, files, skipped)?;
-        } else if m.is_file() && !dst.exists() {
-            std::fs::copy(&src, &dst)?;
-            *files += 1;
+            copy_tree(&src, &dst, skip, files, skipped)?;
+        } else if m.is_file() {
+            let wanted = match std::fs::symlink_metadata(&dst) {
+                Ok(d) => d.is_file() && !is_link(&d) && matches!((m.modified(), d.modified()), (Ok(a), Ok(b)) if a > b),
+                Err(_) => true,
+            };
+            if wanted {
+                copy_file(&src, &dst)?;
+                *files += 1;
+            }
         }
     }
     Ok(())
+}
+
+/// Copies one file over `dst` in one move, with the time it was written: a copy that stops half-way never passes for the
+/// file, and a later run can tell which of the two is newer (`std::fs::copy` keeps the time on Windows only).
+fn copy_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let mut part = dst.as_os_str().to_owned();
+    part.push(PART);
+    let part = PathBuf::from(part);
+    writable(&part);
+    let _ = std::fs::remove_file(&part);
+    std::fs::copy(src, &part)?;
+    // Windows sets times and flushes only through a handle that can write; elsewhere a read-only file must do.
+    if let Ok(f) = std::fs::File::options().read(true).write(cfg!(windows)).open(&part) {
+        if let Ok(t) = std::fs::metadata(src).and_then(|m| m.modified()) {
+            let _ = f.set_modified(t);
+        }
+        f.sync_all()?;
+    }
+    writable(dst);
+    std::fs::rename(&part, dst)
+}
+
+/// Windows neither replaces nor deletes a read-only file.
+fn writable(p: &Path) {
+    #[cfg(windows)]
+    if let Ok(m) = std::fs::symlink_metadata(p)
+        && m.permissions().readonly()
+    {
+        let mut perm = m.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        let _ = std::fs::set_permissions(p, perm);
+    }
+    #[cfg(not(windows))]
+    let _ = p;
 }
 
 /// Removes a folder tree without ever following a link: a link inside is removed itself (its target is left as it
@@ -260,17 +393,17 @@ mod tests {
 
     #[test]
     fn a_folder_name_tells_the_game_version() {
-        assert_eq!(folder_version(Path::new(r"C:\K\work\splatoon3-11.2.0")).as_deref(), Some("11.2.0"));
-        assert_eq!(folder_version(Path::new(r"C:\K\work\splatoon3-11.3.0\")).as_deref(), Some("11.3.0"));
-        assert_eq!(folder_version(Path::new(r"C:\K\work\splatoon3-12.0.1")).as_deref(), Some("12.0.1"));
+        assert_eq!(folder_version(Path::new("C:/K/work/splatoon3-11.2.0")).as_deref(), Some("11.2.0"));
+        assert_eq!(folder_version(Path::new("C:/K/work/splatoon3-11.3.0/")).as_deref(), Some("11.3.0"));
+        assert_eq!(folder_version(Path::new("C:/K/work/splatoon3-12.0.1")).as_deref(), Some("12.0.1"));
         for odd in [r"C:\K\work\game", r"C:\K\work\splatoon3-", r"C:\K\work\splatoon3-11.3", r"C:\K\work\splatoon3-11.3.x", r"C:\K\work\splatoon3-1.2.3.4"] {
             assert_eq!(folder_version(Path::new(odd)), None, "{odd}");
         }
         for v in &PREVIOUS {
-            assert!(is_outdated_root(Path::new(&format!(r"C:\K\work\{}", v.game_dir))), "{}", v.display);
+            assert!(is_outdated_root(Path::new(&format!("C:/K/work/{}", v.game_dir))), "{}", v.display);
         }
-        assert!(!is_outdated_root(Path::new(&format!(r"C:\K\work\{}", CURRENT.game_dir))));
-        assert!(!is_outdated_root(Path::new(r"D:\my game")), "a folder named by hand is the player's own choice");
+        assert!(!is_outdated_root(Path::new(&format!("C:/K/work/{}", CURRENT.game_dir))));
+        assert!(!is_outdated_root(Path::new("D:/my game")), "a folder named by hand is the player's own choice");
     }
 
     #[test]
@@ -328,7 +461,7 @@ mod tests {
             assert_eq!(found(&i), Some((v.display, game_of(&i, v))));
             assert_eq!(previous_games(&i).len(), 1);
             // the current version's folder is never a previous one
-            touch(&i.join("work").join(CURRENT.game_dir).join("build").join("splat3.exe"), "new");
+            touch(&i.join("work").join(CURRENT.game_dir).join("build").join(crate::installer::exe_name(crate::installer::GAME_STEM)), "new");
             assert_eq!(found(&i), Some((v.display, game_of(&i, v))));
             std::fs::remove_dir_all(&i).unwrap();
         }
@@ -348,7 +481,7 @@ mod tests {
         // 11.3.0 installed by an update that could not delete all of 11.2.0, played since: 11.3.0
         let i = tmp("two-a");
         for v in [v113, v112] {
-            touch(&game_of(&i, v).join("build").join("splat3.exe"), "exe");
+            touch(&game_of(&i, v).join("build").join(crate::installer::exe_name(crate::installer::GAME_STEM)), "exe");
         }
         save_written(&game_of(&i, v112), 3600);
         save_written(&game_of(&i, v113), 60);
@@ -362,11 +495,11 @@ mod tests {
         let i = tmp("two-b");
         touch(&game_of(&i, v113).join("exefs").join("main"), "x");
         save_written(&game_of(&i, v113), 60);
-        touch(&game_of(&i, v112).join("build").join("splat3.exe"), "exe");
+        touch(&game_of(&i, v112).join("build").join(crate::installer::exe_name(crate::installer::GAME_STEM)), "exe");
         save_written(&game_of(&i, v112), 3600);
         assert_eq!(found(&i).map(|f| f.0), Some(v112.display));
         // ... and one that stopped after it, while 11.2.0 was played on: 11.2.0, whose save is the newer one
-        touch(&game_of(&i, v113).join("build").join("splat3.exe"), "exe");
+        touch(&game_of(&i, v113).join("build").join(crate::installer::exe_name(crate::installer::GAME_STEM)), "exe");
         save_written(&game_of(&i, v113), 3600);
         save_written(&game_of(&i, v112), 60);
         assert_eq!(found(&i).map(|f| f.0), Some(v112.display));
@@ -383,7 +516,7 @@ mod tests {
         touch(&old.join("userdata").join("pipeline-keys.bin"), "derived");
         touch(&old.join("userdata").join("profile").join("shader-cache"), "a save-side file of that name is the player's");
         touch(&old.join("userdata-p2").join("profile").join("save").join("save.dat"), "SAVE-P2");
-        touch(&old.join("build").join("splat3.exe"), "old exe");
+        touch(&old.join("build").join(crate::installer::exe_name(crate::installer::GAME_STEM)), "old exe");
         touch(&new.join("userdata").join("logs").join("a.log"), "newer log");
         let (n, links) = carry_user_data(&old, &new).unwrap();
         assert_eq!((n, links), (3, 0));
@@ -392,6 +525,102 @@ mod tests {
         assert_eq!(std::fs::read_to_string(new.join("userdata/logs/a.log")).unwrap(), "newer log");
         assert!(!new.join("userdata/shader-cache").exists() && !new.join("userdata/pipeline-keys.bin").exists(), "derived caches are rebuilt by playing");
         assert!(!new.join("build").exists(), "only the player's data is carried");
+        std::fs::remove_dir_all(&i).unwrap();
+    }
+
+    /// Writes `text` to the file `p`, `at` seconds after a fixed moment.
+    fn written(p: &Path, text: &str, at: u64) {
+        touch(p, text);
+        std::fs::File::options().write(true).open(p).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000 + at)).unwrap();
+    }
+
+    fn text(p: PathBuf) -> String {
+        std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+    }
+
+    #[test]
+    fn a_save_made_after_an_unfinished_update_is_the_one_carried() {
+        for user in ["userdata", "userdata-p2"] {
+            let i = tmp("resume");
+            let (old, new) = (i.join("old").join(user).join("profile"), i.join("new").join(user).join("profile"));
+            written(&old.join("account.uid"), "UID", 0);
+            written(&old.join("save/uid/a.sav"), "A1", 10);
+            written(&old.join("save/uid/b.sav"), "B1", 10);
+            written(&old.join("save/uid/gone.sav"), "GONE", 10);
+            // a finished commit that waited when the update first copied the save
+            written(&old.join("save-tx/ready-0000000001/a.sav"), "R1", 11);
+            written(&old.join("save-tx/work/a.sav"), "uncommitted", 12);
+            written(&old.join("playtime.txt"), "1", 10);
+            carry_user_data(&i.join("old"), &i.join("new")).unwrap();
+            assert_eq!(text(new.join("save/uid/a.sav")), "A1");
+            assert_eq!(text(new.join("save-tx/ready-0000000001/a.sav")), "R1");
+            assert!(!new.join("save-tx/work").exists(), "what no commit took is no save");
+            assert_eq!(std::fs::metadata(new.join("save/uid/a.sav")).unwrap().modified().unwrap(), std::fs::metadata(old.join("save/uid/a.sav")).unwrap().modified().unwrap());
+            // nothing changed: nothing is copied again
+            assert_eq!(carry_user_data(&i.join("old"), &i.join("new")).unwrap().0, 0);
+            // the old game is played: one file of the save changes, one goes, the waiting commit is swapped in
+            std::fs::remove_dir_all(old.join("save-tx/ready-0000000001")).unwrap();
+            std::fs::remove_file(old.join("save/uid/gone.sav")).unwrap();
+            written(&old.join("save/uid/a.sav"), "A2", 500);
+            written(&old.join("playtime.txt"), "2", 500);
+            carry_user_data(&i.join("old"), &i.join("new")).unwrap();
+            assert_eq!((text(new.join("save/uid/a.sav")), text(new.join("save/uid/b.sav"))), ("A2".into(), "B1".into()));
+            assert!(!new.join("save-tx/ready-0000000001").exists(), "an old waiting commit would outrank the newer save");
+            assert!(!new.join("save/uid/gone.sav").exists(), "the save is replaced as a whole");
+            assert_eq!(text(new.join("playtime.txt")), "2");
+            assert_eq!(text(new.join("account.uid")), "UID");
+            assert!(!new.join("save-carry").exists());
+            std::fs::remove_dir_all(&i).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_save_played_on_in_the_new_game_is_left_whole() {
+        // The old folder of an earlier update, still there because it could not be deleted.
+        let i = tmp("played");
+        let (old, new) = (i.join("old/userdata/profile"), i.join("new/userdata/profile"));
+        written(&old.join("save/uid/a.sav"), "A1", 10);
+        written(&old.join("save/uid/b.sav"), "B1", 10);
+        written(&old.join("save-tx/ready-0000000001/a.sav"), "R1", 11);
+        written(&new.join("save/uid/a.sav"), "A9", 900);
+        carry_user_data(&i.join("old"), &i.join("new")).unwrap();
+        assert_eq!(text(new.join("save/uid/a.sav")), "A9");
+        assert!(!new.join("save-tx").exists() && !new.join("save/uid/b.sav").exists(), "no part of the older save is mixed in");
+        std::fs::remove_dir_all(&i).unwrap();
+    }
+
+    #[test]
+    fn a_copy_that_stopped_half_way_is_completed() {
+        let i = tmp("half");
+        let (old, new) = (i.join("old/userdata/profile"), i.join("new/userdata/profile"));
+        written(&old.join("save/uid/a.sav"), "A1", 10);
+        written(&old.join("save/uid/b.sav"), "B1", 20);
+        // only the newest file arrived, and leftovers of the two ways to stop
+        written(&new.join("save/uid/b.sav"), "B1", 20);
+        written(&new.join("save/uid/a.sav.carry-part"), "A", 900);
+        touch(&new.join("save-carry/save/uid/x.sav"), "X");
+        carry_user_data(&i.join("old"), &i.join("new")).unwrap();
+        assert_eq!((text(new.join("save/uid/a.sav")), text(new.join("save/uid/b.sav"))), ("A1".into(), "B1".into()));
+        assert!(!new.join("save/uid/a.sav.carry-part").exists());
+        // only the older file arrived: the save is taken again as a whole
+        std::fs::remove_file(new.join("save/uid/b.sav")).unwrap();
+        carry_user_data(&i.join("old"), &i.join("new")).unwrap();
+        assert_eq!((text(new.join("save/uid/a.sav")), text(new.join("save/uid/b.sav"))), ("A1".into(), "B1".into()));
+        assert!(!new.join("save-carry").exists());
+        std::fs::remove_dir_all(&i).unwrap();
+    }
+
+    #[test]
+    fn the_time_of_a_save_is_read_below_the_accounts_folder() {
+        // The game keeps its save in `save/<uid>`, not in `save` itself.
+        let i = tmp("deep");
+        let exe = crate::installer::exe_name(crate::installer::GAME_STEM);
+        for (v, at) in [(&PREVIOUS[0], 10), (&PREVIOUS[1], 500)] {
+            touch(&game_of(&i, v).join("build").join(&exe), "exe");
+            written(&crate::install::save_dir(&game_of(&i, v)).join("uid").join("a.sav"), "A", at);
+        }
+        assert_eq!(found(&i).map(|f| f.0), Some(PREVIOUS[1].display), "the game played last");
+        assert!(is_previous_game_of(&i, &game_of(&i, &PREVIOUS[1])) && !is_previous_game_of(&i, &i.join("work").join(CURRENT.game_dir)));
         std::fs::remove_dir_all(&i).unwrap();
     }
 
@@ -427,13 +656,13 @@ mod tests {
             })
             .unwrap();
         }
-        touch(&i.join("work").join(CURRENT.game_dir).join("build").join("splat3.exe"), "new exe");
+        touch(&i.join("work").join(CURRENT.game_dir).join("build").join(crate::installer::exe_name(crate::installer::GAME_STEM)), "new exe");
         touch(&i.join("work").join("xlate").join("totk_xlate.exe"), "x");
         let removed = remove_previous_games(&i);
         assert_eq!(removed.iter().map(|r| r.0.clone()).collect::<Vec<_>>(), PREVIOUS.iter().map(|v| game_of(&i, v)).collect::<Vec<_>>());
         assert!(removed.iter().all(|r| r.1.as_ref().is_ok_and(|&n| n > 0)));
         assert!(PREVIOUS.iter().all(|v| !game_of(&i, v).exists()));
-        assert!(i.join("work").join(CURRENT.game_dir).join("build").join("splat3.exe").is_file());
+        assert!(i.join("work").join(CURRENT.game_dir).join("build").join(crate::installer::exe_name(crate::installer::GAME_STEM)).is_file());
         assert!(i.join("work").join("xlate").join("totk_xlate.exe").is_file());
         assert!(remove_previous_games(&i).is_empty(), "nothing left to remove");
         std::fs::remove_dir_all(&i).unwrap();

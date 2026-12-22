@@ -141,7 +141,7 @@ impl Preparation {
         let mut cmd = Command::new(&spec.exe);
         cmd.args(&spec.args).current_dir(&spec.cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(err);
         launch::apply_env(&mut cmd, &spec.env_remove, &spec.env);
-        sys::no_window(&mut cmd);
+        sys::build_command(&mut cmd, false);
         // In a job of its own: stopping ends the engine and the translators it started, and so does the launcher's end.
         let job = Arc::new(sys::Job::new(false).map_err(|e| AppError::io(&spec.exe, &e))?);
         let mut child = cmd.spawn().map_err(|e| AppError::io(&spec.exe, &e))?;
@@ -151,7 +151,7 @@ impl Preparation {
             return Err(AppError::io(&spec.exe, &e));
         }
         g.progress = Progress { phase: Phase::List, started_at: Some(util::now_secs()), ..Progress::idle(None) };
-        g.job = Some(job);
+        g.job = Some(job.clone());
         g.stop = false;
         let first = g.progress.clone();
         drop(g);
@@ -169,7 +169,12 @@ impl Preparation {
                     emit(&p);
                 }
             }
-            let ok = child.wait().is_ok_and(|s| s.success());
+            let ok = loop {
+                match job.try_wait(&mut child) {
+                    Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                    end => break end.is_ok_and(|s| s.is_some_and(|s| s.success())),
+                }
+            };
             for f in LISTS {
                 let _ = std::fs::remove_file(marker.with_file_name(f));
             }

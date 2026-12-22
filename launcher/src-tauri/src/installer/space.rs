@@ -17,6 +17,9 @@ pub const EXEFS: u64 = 60_000_000;
 /// What is kept free beyond the estimate (Windows, the page file, the estimate's error).
 pub const MARGIN: u64 = GB;
 
+/// A first install downloads its tools into the install folder (Windows); Linux builds with the system's.
+pub const FIRST_PORTABLE: bool = cfg!(windows);
+
 /// How a step uses the disk: `adds` stays once it is done, `extra` only while it runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Use {

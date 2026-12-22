@@ -142,6 +142,8 @@ pub fn run_listing(exe: &Path, cwd: &Path, lang: Option<&str>) -> Result<Value, 
     // Under the neutral name and the older one, like a launch (`launch::runtime_env`).
     let env: Vec<(String, String)> = lang.map(|l| ("SPLAT3_LIST_LANG".to_string(), l.to_string())).into_iter().collect();
     crate::launch::apply_env(&mut cmd, &["SPLAT3_LIST_LANG".to_string()], &env);
+    #[cfg(not(windows))]
+    crate::installer::sys::clean_child_env(&mut cmd);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

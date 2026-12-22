@@ -6,7 +6,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { installApi, wizardIntent, type InstallRequest, type StepId, type UpdateCheck, type UpdatePreview } from "../api";
 import { useApp } from "../ctx";
 import { IconRefresh } from "../icons";
-import { approx, gb, useW } from "./texts";
+import { approx, gb, onLinux, useW } from "./texts";
 import { minutes, updateClass, updateWhy } from "./wait";
 
 type W = ReturnType<typeof useW>["w"];
@@ -169,7 +169,7 @@ export function GameUpdateNotice() {
       <div className="grow upd-text">
         <p className="upd-title">{w("upd.avail.title")}</p>
         <UpdateTruth u={check.update} eta={check.eta} etaMax={check.eta_max} />
-        {atClose ? <p className="small upd-sched">{w("upd.atclose.on", { t: approx(check.eta) })}</p>
+        {atClose ? <p className="small upd-sched">{w(onLinux() ? "upd.atclose.on.linux" : "upd.atclose.on", { t: approx(check.eta) })}</p>
           : cls !== "short" && <p className="tiny muted">{w("upd.play.note")}</p>}
         {advanced && <p className="small muted">{updateSentence(w, check.update, check.eta, check.eta_max)}</p>}
       </div>

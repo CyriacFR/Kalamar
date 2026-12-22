@@ -76,7 +76,8 @@ the launcher (`installer/portable.rs`, `installer/prebuilt.rs`):
 - **Uninstall** removes only what the wizard made inside the folder (`src`, `tools`, `work\venv`, `work\xlate`, the game's
   `exefs`, `romfs`, `build`, the logs and the state file); never a system tool, never the player's files; the game's
   `userdata` (saves) and settings file stay unless the separate box is ticked. It is offered only on a folder that has
-  the wizard's state file.
+  the wizard's state file. On Linux, which lets the files of a running program be deleted, it is refused while a game of
+  that install runs, whoever started it (so is reverting to the previous version).
 
 **Priority and jobs.** Build commands run at normal priority; parallel compiles default to every logical CPU, at most one
 per 1.25 GB of memory beyond 4 GB (adjustable in the wizard's advanced options); when they outnumber the physical cores the
@@ -123,7 +124,8 @@ the ones a running game holds; hence the separate link run, after the wait (a fe
 started from outside the launcher during that run makes it stop: the step waits for it and runs it again (at most three
 times). "When the launcher closes": closing the window starts the update, the window goes, an icon
 stays in the notification area with the progress in its tooltip (its menu: Open, Quit — Quit asks first), a notification
-says when it ends; the launcher then quits after 15 s unless the window was brought back; a failure keeps the icon. The
+says when it ends; the launcher then quits after 15 s unless the window was brought back; a failure keeps the icon. On
+Linux, where the launcher has no such icon, the window is minimized instead and a failure brings it back. The
 community page says a running update plainly, and a match refused because this game is older than the room needs points to
 the update.
 

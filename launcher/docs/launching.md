@@ -85,8 +85,8 @@ opens the Community page) and takes the focus instead; the offline modes (Full g
 buttons of the solo block under it. While the game runs the button becomes **Back to the game** (brings the game
 window to the front) next to **Stop**.
 A game started here for solo play does not block a community match: when a match must start, the launcher closes that
-game first (a close request to its window, then, after 6 seconds, termination of that process only) and starts the
-match with its own environment, within the server's launch deadline
+game first (a close request to its window, `SIGTERM` on Linux; then, after 6 seconds, termination of that process only)
+and starts the match with its own environment, within the server's launch deadline
 ([community-client.md](community-client.md)). Searching, a found match and an open room say so beforehand. A match
 in progress is never closed this way. A private match started from a code still refuses to start while a game runs.
 Settings > Launcher > "Minimize the launcher while the game runs" (off by default) minimizes the launcher when the game starts
