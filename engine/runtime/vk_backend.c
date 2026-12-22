@@ -332,6 +332,14 @@ static uint64_t submit_sync(const uint64_t *handles, int n) {
     return vk_sync_submit(handles, n);
 }
 
+// Under rl. A texture release consumes neither a timeline value nor a frame.
+static void replay_completed(const ReplayItem *it) {
+    if (it->kind == RI_RELEASE) return;
+    r_value_done = it->value;
+    if (it->kind == RI_SUBMIT) r_submit_done = it->submit_no;
+    if (it->kind == RI_PRESENT) r_presents_done++;
+}
+
 static void replay_main(void *arg) {
     (void)arg;
     perf_replay_thread();
@@ -360,9 +368,7 @@ static void replay_main(void *arg) {
             present_image(it.tex, it.has_crop ? it.crop : NULL, it.at, it.queued, frame, it.value);
         }
         plat_mutex_lock(&rl);
-        if (it.kind != RI_RELEASE) r_value_done = it.value;
-        if (it.kind == RI_SUBMIT) r_submit_done = it.submit_no;
-        else r_presents_done++;
+        replay_completed(&it);
         r_busy = 0;
         plat_cond_broadcast(&rcv);
     }
