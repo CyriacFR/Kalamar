@@ -940,17 +940,21 @@ uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t m
     return got;
 }
 
-// One handler for the synchronous faults. A SIGSEGV whose page-fault error code has the write bit set goes to the
-// write-fault hook first (memory.c thaws a frozen region); any other fault, in this executable or in a library (Mesa,
-// SDL), then goes to the crash hook (main.c), which reports it and ends the process. Without a crash hook the fault
-// gets the default action. Runs on the thread's signal stack.
+// Heap pages may first be read or written. Only a data protection fault can
+// commit a lazy page or thaw a frozen one. Leave instruction fetches, missing
+// mappings and user-generated signals to the crash handler. Runs on the signal stack.
 static int (*fault_hook)(uint64_t addr, int write);
 static void (*crash_fn)(const PlatCrash *c);
 
 static void fault_handler(int sig, siginfo_t *si, void *uc) {
     ucontext_t *u = uc;
     long err = u->uc_mcontext.gregs[REG_ERR];
-    if (sig == SIGSEGV && fault_hook && (err & 2) && fault_hook((uint64_t)(uintptr_t)si->si_addr, 1)) return;
+    int saved_errno = errno;
+    if (sig == SIGSEGV && si->si_code == SEGV_ACCERR && !(err & 16) && fault_hook &&
+        fault_hook((uint64_t)(uintptr_t)si->si_addr, (err & 2) != 0)) {
+        errno = saved_errno;
+        return;
+    }
     uintptr_t rip = (uintptr_t)u->uc_mcontext.gregs[REG_RIP];
     Dl_info at, self;
     if (crash_fn) {
