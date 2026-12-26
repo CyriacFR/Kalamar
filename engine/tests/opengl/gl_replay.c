@@ -257,13 +257,14 @@ enum { GL_GUEST_STAGES = NVN_SHADER_STAGE_COMPUTE + 1 };
 typedef struct {
     p_bind_buf uniform[GL_GUEST_STAGES][32];
     p_bind_buf storage[GL_GUEST_STAGES][16];
-    GLint max_storage, alignment;
+    GLint max_storage, alignment, uniform_alignment;
     uint64_t handles[GL_GUEST_STAGES][128];
     GLuint buffers[GL_GUEST_STAGES][32];
     uint32_t stale[GL_GUEST_STAGES];
     unsigned touched_units;
     unsigned dirty;
     int verify_bindings;
+    int direct_ubo;
     uint32_t groups[3];
     uint32_t base_instance;
     GLint max_units, max_ubos;
@@ -373,9 +374,14 @@ static int apply_bindings(GlBindings *s, const GlProgram *program, const GlResou
                 glBindBufferBase(GL_UNIFORM_BUFFER, r->binding, empty);
                 continue;
             }
-            GLintptr src = bind_range(mem, GL_COPY_READ_BUFFER, a->addr, a->size);
+            GLuint src_id = 0;
+            GLintptr src = bind_range_id(mem, GL_COPY_READ_BUFFER, a->addr, a->size, &src_id);
             if (src < 0 || a->size > 65536)
                 return 0;
+            if (s->direct_ubo && s->uniform_alignment > 0 && !(src % s->uniform_alignment)) {
+                glBindBufferRange(GL_UNIFORM_BUFFER, r->binding, src_id, src, a->size);
+                continue;
+            }
             GLuint *u = &s->buffers[stage][slot];
             uint32_t bit = 1u << slot;
             if (!*u || (s->stale[stage] & bit)) {
@@ -485,8 +491,25 @@ static GlFrame *find_target(GlQueue *q, uint64_t serial, unsigned level, unsigne
 }
 uint64_t gl_targets_ver = 1;
 static int gl_in_replay;
+static int gl_use_tex_barrier;
+static int gl_need_tex_barrier;
 static GLuint gl_bound_fbo;
 static GLuint gl_bound_depth_tex;
+
+static SDL_FunctionPointer tex_barrier_fn(void) {
+    static struct {
+        SDL_GLContext ctx;
+        SDL_FunctionPointer fn;
+    } cached;
+    SDL_GLContext ctx = SDL_GL_GetCurrentContext();
+    if (!ctx || cached.ctx != ctx) {
+        cached.ctx = ctx;
+        cached.fn = SDL_GL_GetProcAddress("glTextureBarrier");
+        if (!cached.fn)
+            cached.fn = SDL_GL_GetProcAddress("glTextureBarrierNV");
+    }
+    return cached.fn;
+}
 
 GlFrame *gl_queue_target(GlQueue *q, uint64_t serial) { return find_target(q, serial, 0, 0); }
 void gl_queue_release(GlQueue *q, uint64_t serial) {
@@ -545,6 +568,16 @@ GLuint gl_depth_source(GlDepth *z) {
     }
     if (z->layers || (z->format != GL_DEPTH_COMPONENT32F && z->format != GL_DEPTH_COMPONENT16))
         return 0;
+    if (gl_in_replay && gl_use_tex_barrier) {
+        SDL_FunctionPointer barrier = tex_barrier_fn();
+        if (barrier) {
+            if (gl_need_tex_barrier) {
+                barrier();
+                gl_need_tex_barrier = 0;
+            }
+            return z->texture;
+        }
+    }
     // Sampling an attached depth texture is a feedback loop. Take an ordered
     // copy before drawing, keeping the attachment live for depth testing.
     GLint read, previous;
@@ -882,17 +915,20 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
     uint64_t bound_serial = 0;
     GlBindings bindings = {0};
     bindings.verify_bindings = env_flag("GL_VERIFY_BINDINGS");
+    bindings.direct_ubo = env_flag("GL_DIRECT_UBO");
+    gl_use_tex_barrier = env_flag("GL_TEX_BARRIER");
     int verify_ops = env_flag("GL_VERIFY_OPS");
     static struct {
         SDL_GLContext ctx;
-        GLint max_units, max_ubos, max_storage, alignment;
+        GLint max_units, max_ubos, max_storage, alignment, uniform_alignment;
     } limits;
     SDL_GLContext ctx = SDL_GL_GetCurrentContext();
     if (!ctx || limits.ctx != ctx) {
         limits.ctx = ctx;
-        limits.max_units = limits.max_ubos = limits.max_storage = limits.alignment = 0;
+        limits.max_units = limits.max_ubos = limits.max_storage = limits.alignment = limits.uniform_alignment = 0;
         glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &limits.max_units);
         glGetIntegerv(GL_MAX_UNIFORM_BUFFER_BINDINGS, &limits.max_ubos);
+        glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &limits.uniform_alignment);
         if (SDL_GL_ExtensionSupported("GL_ARB_shader_storage_buffer_object")) {
             glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, &limits.max_storage);
             glGetIntegerv(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, &limits.alignment);
@@ -902,6 +938,7 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
     bindings.max_ubos = limits.max_ubos;
     bindings.max_storage = limits.max_storage;
     bindings.alignment = limits.alignment;
+    bindings.uniform_alignment = limits.uniform_alignment;
     const pool_t *pool = storage->guest;
     GlMemory mem = {storage, queue};
     int ok = 0, width = 0, height = 0;
@@ -1294,6 +1331,7 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
                 glDepthMask(GL_TRUE);
                 glClearBufferfv(GL_DEPTH, 0, &a->depth);
                 glDepthMask(depth_write);
+                gl_need_tex_barrier = 1;
             }
             break;
         }
@@ -1727,6 +1765,7 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
             }
             if (has_depth && depth_write)
                 bindings.dirty = 1;
+            gl_need_tex_barrier = 1;
             draws++;
             break;
         }
