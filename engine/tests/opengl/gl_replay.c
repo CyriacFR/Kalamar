@@ -511,6 +511,56 @@ static SDL_FunctionPointer tex_barrier_fn(void) {
     return cached.fn;
 }
 
+enum { RT_POOL_MAX = 128, RT_TRASH_MAX = 128 };
+typedef struct {
+    int w, h;
+    GLenum fmt;
+    GLuint tex;
+} RtPoolEntry;
+static RtPoolEntry rt_pool[RT_POOL_MAX], rt_trash[RT_TRASH_MAX];
+static unsigned rt_pool_n, rt_trash_n;
+static void rt_pool_put(int w, int h, GLenum fmt, GLuint tex) {
+    if (!tex)
+        return;
+    if (rt_pool_n >= RT_POOL_MAX) {
+        glDeleteTextures(1, &rt_pool[0].tex);
+        memmove(rt_pool, rt_pool + 1, (RT_POOL_MAX - 1) * sizeof *rt_pool);
+        rt_pool_n = RT_POOL_MAX - 1;
+    }
+    rt_pool[rt_pool_n++] = (RtPoolEntry){w, h, fmt, tex};
+}
+static GLuint rt_pool_take(int w, int h, GLenum fmt) {
+    for (unsigned i = rt_pool_n; i > 0; i--) {
+        RtPoolEntry *e = &rt_pool[i - 1];
+        if (e->w == w && e->h == h && e->fmt == fmt) {
+            GLuint t = e->tex;
+            rt_pool[i - 1] = rt_pool[--rt_pool_n];
+            return t;
+        }
+    }
+    return 0;
+}
+static void rt_trash_push(int w, int h, GLenum fmt, GLuint tex) {
+    if (!tex)
+        return;
+    if (rt_trash_n < RT_TRASH_MAX)
+        rt_trash[rt_trash_n++] = (RtPoolEntry){w, h, fmt, tex};
+    else
+        glDeleteTextures(1, &tex);
+}
+static void rt_pool_flush(void) {
+    for (unsigned i = 0; i < rt_trash_n; i++)
+        rt_pool_put(rt_trash[i].w, rt_trash[i].h, rt_trash[i].fmt, rt_trash[i].tex);
+    rt_trash_n = 0;
+}
+static void rt_pool_clear(void) {
+    for (unsigned i = 0; i < rt_pool_n; i++)
+        glDeleteTextures(1, &rt_pool[i].tex);
+    for (unsigned i = 0; i < rt_trash_n; i++)
+        glDeleteTextures(1, &rt_trash[i].tex);
+    rt_pool_n = rt_trash_n = 0;
+}
+
 GlFrame *gl_queue_target(GlQueue *q, uint64_t serial) { return find_target(q, serial, 0, 0); }
 void gl_queue_release(GlQueue *q, uint64_t serial) {
     GlDepth **at = &q->depths;
@@ -529,6 +579,10 @@ void gl_queue_release(GlQueue *q, uint64_t serial) {
         GlFrame *t = q->targets + i - 1;
         if (t->serial != serial)
             continue;
+        if (t->color && t->width > 0 && t->height > 0 && t->format != GL_RGBA16UI && t->format != GL_RGBA32UI) {
+            rt_trash_push(t->width, t->height, t->format, t->color);
+            t->color = 0;
+        }
         gl_frame_fini(t);
         *t = q->targets[--q->count];
         gl_targets_ver++;
@@ -541,6 +595,7 @@ void gl_queue_fini(GlQueue *q) {
         gl_frame_fini(&q->targets[--q->count]);
     while (q->depths)
         gl_queue_release(q, q->depths->serial);
+    rt_pool_clear();
     free(q->targets);
     *q = (GlQueue){0};
 }
@@ -1193,32 +1248,45 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
                 if (width != frame->width || height != frame->height || frame->serial != color->serial ||
                     frame->format != format) {
                     bindings.dirty = 1;
-                    GLuint previous = 0;
+                    GLuint previous = 0, pooled = 0;
                     if (width == frame->width && height == frame->height && frame->serial == color->serial &&
                         frame->format != format) {
                         // Copy the stored bytes unchanged when switching transfer functions.
                         previous = frame->color;
                         glGenTextures(1, &tex[0]);
+                    } else if (queue && !blocks && (pooled = rt_pool_take(width, height, format))) {
+                        if (frame->color)
+                            rt_trash_push(frame->width, frame->height, frame->format, frame->color);
+                        frame->color = pooled;
+                        tex[0] = pooled;
                     }
-                    glBindTexture(GL_TEXTURE_2D, tex[0]);
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-                    glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, blocks ? GL_RGBA_INTEGER : GL_RGBA,
-                                 small    ? GL_UNSIGNED_SHORT
-                                 : blocks ? GL_UNSIGNED_INT
-                                          : GL_UNSIGNED_BYTE,
-                                 NULL);
-                    if (previous) {
-                        glDisable(GL_FRAMEBUFFER_SRGB);
-                        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
-                    }
-                    if (glGetError() != GL_NO_ERROR) {
-                        if (previous)
-                            glDeleteTextures(1, tex);
-                        goto done;
-                    }
-                    if (previous) {
-                        glDeleteTextures(1, &previous);
-                        frame->color = tex[0];
+                    if (!pooled) {
+                        if (queue && !previous && (!frame->color || (frame->width > 0 && frame->height > 0 && !blocks))) {
+                            if (frame->color)
+                                rt_trash_push(frame->width, frame->height, frame->format, frame->color);
+                            glGenTextures(1, &frame->color);
+                            tex[0] = frame->color;
+                        }
+                        glBindTexture(GL_TEXTURE_2D, tex[0]);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+                        glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, blocks ? GL_RGBA_INTEGER : GL_RGBA,
+                                     small    ? GL_UNSIGNED_SHORT
+                                     : blocks ? GL_UNSIGNED_INT
+                                              : GL_UNSIGNED_BYTE,
+                                     NULL);
+                        if (previous) {
+                            glDisable(GL_FRAMEBUFFER_SRGB);
+                            glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
+                        }
+                        if (verify_ops && glGetError() != GL_NO_ERROR) {
+                            if (previous)
+                                glDeleteTextures(1, tex);
+                            goto done;
+                        }
+                        if (previous) {
+                            glDeleteTextures(1, &previous);
+                            frame->color = tex[0];
+                        }
                     }
                     if (frame->serial != color->serial)
                         gl_targets_ver++;
@@ -1292,7 +1360,8 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
                                           has_stencil ? zbuf : 0);
             }
             gl_bound_depth_tex = queue ? zbuf : 0;
-            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+            if ((verify_ops || (!queue && !draws)) &&
+                glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
                 goto done;
             break;
         }
@@ -1862,6 +1931,7 @@ uint64_t gl_queue_submit(GlQueue *q, const uint64_t *handles, int n, const GlRes
             return 0;
     }
     glFinish();
+    rt_pool_flush();
     if (glGetError() != GL_NO_ERROR)
         return 0;
     return ++q->completed;
