@@ -118,6 +118,17 @@ static int link_stages(GlProgram *out, const prog_t *guest, const GfxShader *vs,
     glGetProgramiv(p.host, GL_LINK_STATUS, &linked);
     if (glGetError() != GL_NO_ERROR || !linked)
         goto fail;
+    GLint blocks = 0;
+    glGetProgramiv(p.host, GL_ACTIVE_UNIFORM_BLOCKS, &blocks);
+    for (GLint i = 0; i < blocks; i++) {
+        GLint binding = -1, bytes = 0;
+        glGetActiveUniformBlockiv(p.host, i, GL_UNIFORM_BLOCK_BINDING, &binding);
+        glGetActiveUniformBlockiv(p.host, i, GL_UNIFORM_BLOCK_DATA_SIZE, &bytes);
+        if ((unsigned)binding < sizeof p.uniform_bytes / sizeof p.uniform_bytes[0] && bytes > p.uniform_bytes[binding])
+            p.uniform_bytes[binding] = bytes;
+    }
+    if (glGetError() != GL_NO_ERROR)
+        goto fail;
     gl_program_fini(out);
     *out = p;
     return 1;
@@ -378,8 +389,12 @@ static int apply_bindings(GlBindings *s, const GlProgram *program, const GlResou
             GLintptr src = bind_range_id(mem, GL_COPY_READ_BUFFER, a->addr, a->size, &src_id);
             if (src < 0 || a->size > 65536)
                 return 0;
-            if (s->direct_ubo && s->uniform_alignment > 0 && !(src % s->uniform_alignment)) {
+            // A short range cannot supply the zero tail of a larger shader block.
+            if (s->direct_ubo && s->uniform_alignment > 0 && !(src % s->uniform_alignment) &&
+                r->binding < sizeof program->uniform_bytes / sizeof program->uniform_bytes[0] &&
+                program->uniform_bytes[r->binding] > 0 && a->size >= (unsigned)program->uniform_bytes[r->binding]) {
                 glBindBufferRange(GL_UNIFORM_BUFFER, r->binding, src_id, src, a->size);
+                s->stale[stage] |= 1u << slot;
                 continue;
             }
             GLuint *u = &s->buffers[stage][slot];
@@ -504,8 +519,13 @@ static SDL_FunctionPointer tex_barrier_fn(void) {
     SDL_GLContext ctx = SDL_GL_GetCurrentContext();
     if (!ctx || cached.ctx != ctx) {
         cached.ctx = ctx;
-        cached.fn = SDL_GL_GetProcAddress("glTextureBarrier");
-        if (!cached.fn)
+        GLint major = 0, minor = 0;
+        glGetIntegerv(GL_MAJOR_VERSION, &major);
+        glGetIntegerv(GL_MINOR_VERSION, &minor);
+        cached.fn = NULL;
+        if (major > 4 || (major == 4 && minor >= 5) || SDL_GL_ExtensionSupported("GL_ARB_texture_barrier"))
+            cached.fn = SDL_GL_GetProcAddress("glTextureBarrier");
+        if (!cached.fn && SDL_GL_ExtensionSupported("GL_NV_texture_barrier"))
             cached.fn = SDL_GL_GetProcAddress("glTextureBarrierNV");
     }
     return cached.fn;

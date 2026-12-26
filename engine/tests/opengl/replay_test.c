@@ -36,7 +36,34 @@ static const GfxShader *load_shader(const char *path, const char *json) {
     return s;
 }
 static GlPool secondary;
-static const GlPool *test_resolve(uint64_t address, uint64_t size) { return &secondary; }
+// A report to the secondary pool lets the test inspect the active depth attachment
+// during replay, before the next render target replaces it.
+static GlQueue *probe_queue;
+static uint64_t probe_address;
+static int depth_checked;
+static const GlPool *test_resolve(uint64_t address, uint64_t size) {
+    if (probe_queue && address == probe_address) {
+        GlDepth *z = probe_queue->depths;
+        while (z && z->serial != 406)
+            z = z->next;
+        if (!z)
+            return NULL;
+        GLint major = 0, minor = 0;
+        glGetIntegerv(GL_MAJOR_VERSION, &major);
+        glGetIntegerv(GL_MINOR_VERSION, &minor);
+        int available = ((major > 4 || (major == 4 && minor >= 5) || SDL_GL_ExtensionSupported("GL_ARB_texture_barrier")) &&
+                         SDL_GL_GetProcAddress("glTextureBarrier")) ||
+                        (SDL_GL_ExtensionSupported("GL_NV_texture_barrier") && SDL_GL_GetProcAddress("glTextureBarrierNV"));
+        const char *flag = getenv("GL_TEX_BARRIER");
+        int direct = available && flag && !strcmp(flag, "1");
+        GLuint image = gl_depth_source(z);
+        if (!image || image != (direct ? z->texture : z->snapshot) || gl_depth_source(z) != image)
+            return NULL;
+        depth_checked = 1;
+        puts(direct ? "in-replay depth barrier passed" : "in-replay depth snapshot passed");
+    }
+    return &secondary;
+}
 int main(void) {
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         fprintf(stderr, "SDL video initialization failed: %s\n", SDL_GetError());
@@ -66,7 +93,7 @@ int main(void) {
            SDL_GL_ExtensionSupported("GL_ARB_compute_shader"));
     static prog_t compute_shader = {.serial = 22};
     const GfxShader *cs =
-        load_shader("dispatch.spv", "{\"stage\":\"cs\",\"cbufs\":[{\"binding\":5,\"slot\":7},"
+        load_shader("dispatch.spv", "{\"stage\":\"cs\",\"cbufs\":[{\"binding\":5,\"slot\":7},{\"binding\":8,\"slot\":8},"
                                     "{\"binding\":6,\"slot\":0},{\"binding\":7,\"slot\":1}],"
                                     "\"sbufs\":[{\"binding\":3,\"slot\":0,\"cb_slot\":0,\"cb_offset\":204}]}");
     GlProgram programs[1] = {0};
@@ -88,6 +115,7 @@ int main(void) {
     GlPool storage = {0};
     uint32_t base_value = 781;
     memcpy(mem + 0xb3000, &base_value, 4);
+    memset(mem + 0xb3010, 0x55, 16);
     uint32_t *results = (uint32_t *)(mem + 0xb4000);
     memset(results - 1, 0xa5, 98 * 4);
     if (!gl_pool_init(&storage, &pool))
@@ -113,6 +141,8 @@ int main(void) {
         if (can_compute) {
             a = put(a, OP_BIND_PROGRAM, &comp, sizeof comp);
             a = put(a, OP_BIND_UBO, &input, sizeof input);
+            p_bind_buf full = {NVN_SHADER_STAGE_COMPUTE, 5, (uintptr_t)(mem + 0xb3000), 16};
+            a = put(a, OP_BIND_UBO, &full, sizeof full);
             a = put(a, OP_BIND_SSBO, &output, sizeof output);
             a = put(a, OP_DISPATCH, &dispatch, sizeof dispatch);
         }
@@ -190,6 +220,10 @@ int main(void) {
         unused.index = 7;
         b = put(b, OP_CLEAR_COLOR, &unused, sizeof unused);
         b = put(b, OP_CLEAR_DS, &scene_clear, sizeof scene_clear);
+        probe_queue = &queue;
+        probe_address = (uintptr_t)(scratch + 64);
+        p_report_counter probe = {NVN_COUNTER_TYPE_TIMESTAMP_TOP, probe_address};
+        b = put(b, OP_REPORT_COUNTER, &probe, sizeof probe);
         shadow.serial = 405;
         shadow.d.format = NVN_FORMAT_DEPTH16;
         shadow.d.target = NVN_TEXTURE_TARGET_2D_ARRAY;
@@ -286,6 +320,9 @@ int main(void) {
         if (!gl_queue_stream(&queue, (op_hdr *)pre, a - pre, &pair, &storage) ||
             !gl_queue_stream(&queue, (op_hdr *)ops, b - ops, &pair, &storage))
             return 31;
+        probe_queue = NULL;
+        if (!depth_checked)
+            return 90;
         if (can_compute) {
             if (!gl_pool_read(&storage, (uintptr_t)(results - 1), 98 * 4))
                 return 83;

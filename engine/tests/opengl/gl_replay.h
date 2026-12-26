@@ -22,6 +22,8 @@ typedef struct {
     uint64_t serial;
     GLuint host;
     GlStage stage[2];
+    // Required bytes by binding. Unknown and larger binding indices use padded banks.
+    GLint uniform_bytes[96];
     int compute;
 } GlProgram;
 // Both OpenGL shaders must outlive the program, which borrows their reflection.
