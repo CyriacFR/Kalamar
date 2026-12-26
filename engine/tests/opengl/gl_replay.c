@@ -483,6 +483,11 @@ static GlFrame *find_target(GlQueue *q, uint64_t serial, unsigned level, unsigne
     }
     return NULL;
 }
+uint64_t gl_targets_ver = 1;
+static int gl_in_replay;
+static GLuint gl_bound_fbo;
+static GLuint gl_bound_depth_tex;
+
 GlFrame *gl_queue_target(GlQueue *q, uint64_t serial) { return find_target(q, serial, 0, 0); }
 void gl_queue_release(GlQueue *q, uint64_t serial) {
     GlDepth **at = &q->depths;
@@ -503,9 +508,12 @@ void gl_queue_release(GlQueue *q, uint64_t serial) {
             continue;
         gl_frame_fini(t);
         *t = q->targets[--q->count];
+        gl_targets_ver++;
     }
 }
 void gl_queue_fini(GlQueue *q) {
+    if (q->count)
+        gl_targets_ver++;
     while (q->count)
         gl_frame_fini(&q->targets[--q->count]);
     while (q->depths)
@@ -516,18 +524,25 @@ void gl_queue_fini(GlQueue *q) {
 GLuint gl_depth_source(GlDepth *z) {
     if (!z || !z->texture)
         return 0;
-    GLint draw = 0, attachment = 0;
-    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
-    if (!draw)
-        return z->texture;
-    glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
-                                          GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &attachment);
-    if (attachment != GL_TEXTURE)
-        return z->texture;
-    glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
-                                          GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &attachment);
-    if ((GLuint)attachment != z->texture)
-        return z->texture;
+    GLint draw = 0;
+    if (gl_in_replay) {
+        draw = (GLint)gl_bound_fbo;
+        if (!draw || gl_bound_depth_tex != z->texture)
+            return z->texture;
+    } else {
+        GLint attachment = 0;
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+        if (!draw)
+            return z->texture;
+        glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                              GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &attachment);
+        if (attachment != GL_TEXTURE)
+            return z->texture;
+        glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                              GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &attachment);
+        if ((GLuint)attachment != z->texture)
+            return z->texture;
+    }
     if (z->layers || (z->format != GL_DEPTH_COMPONENT32F && z->format != GL_DEPTH_COMPONENT16))
         return 0;
     // Sampling an attached depth texture is a feedback loop. Take an ordered
@@ -658,6 +673,7 @@ static GlFrame *acquire_target(GlQueue *q, uint64_t serial, unsigned level, unsi
     }
     GlFrame *t = &q->targets[q->count++];
     *t = (GlFrame){.serial = serial, .level = level, .layer = layer};
+    gl_targets_ver++;
     return t;
 }
 int gl_import_blocks(GLuint fb, GLenum target, unsigned level, GLenum format, int w, int h) {
@@ -856,6 +872,9 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
         frame->valid = 0;
     if (!first || !resources || !storage || !storage->buffer || !storage->guest)
         return 0;
+    gl_in_replay = 1;
+    gl_bound_fbo = 0;
+    gl_bound_depth_tex = 0;
     const GlProgram *program = NULL;
     const prog_t *bound = NULL;
     const prog_t *cs_bound = NULL;
@@ -1145,6 +1164,7 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
                         glGenTextures(1, &tex[0]);
                     }
                     glBindTexture(GL_TEXTURE_2D, tex[0]);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
                     glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, blocks ? GL_RGBA_INTEGER : GL_RGBA,
                                  small    ? GL_UNSIGNED_SHORT
                                  : blocks ? GL_UNSIGNED_INT
@@ -1163,6 +1183,8 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
                         glDeleteTextures(1, &previous);
                         frame->color = tex[0];
                     }
+                    if (frame->serial != color->serial)
+                        gl_targets_ver++;
                     frame->width = width;
                     frame->height = height;
                     frame->serial = color->serial;
@@ -1172,6 +1194,7 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
                 glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex[0], 0);
                 colors = slot + 1;
             }
+            gl_bound_depth_tex = 0;
             if (!colors) {
                 if (!a->depth)
                     goto done;
@@ -1208,6 +1231,7 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
                 glReadBuffer(GL_COLOR_ATTACHMENT0 + primary);
                 frame = queue->targets + attachments[primary];
             }
+            gl_bound_fbo = !colors ? depth_fb : colors > 1 ? multi : frame->fb;
             write_targets(mask, colors);
             glEnable(GL_FRAMEBUFFER_SRGB);
             has_depth = a->depth != NULL;
@@ -1230,6 +1254,7 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
                 glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
                                           has_stencil ? zbuf : 0);
             }
+            gl_bound_depth_tex = queue ? zbuf : 0;
             if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
                 goto done;
             break;
@@ -1762,6 +1787,9 @@ done:
     glActiveTexture(GL_TEXTURE0);
     glUseProgram(0);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    gl_in_replay = 0;
+    gl_bound_fbo = 0;
+    gl_bound_depth_tex = 0;
     glDeleteFramebuffers(1, &multi);
     glDeleteFramebuffers(1, &depth_fb);
     glDeleteVertexArrays(1, &vao);

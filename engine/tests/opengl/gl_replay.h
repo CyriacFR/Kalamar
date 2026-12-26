@@ -81,6 +81,7 @@ typedef struct {
     const GlProgram *(*link_program)(const prog_t *guest);
     int (*combined)(unsigned tid, unsigned sid, GLenum target, GLuint *image, GLuint *sampler);
 } GlQueue;
+extern uint64_t gl_targets_ver;
 GlFrame *gl_queue_target(GlQueue *q, uint64_t serial);
 void gl_queue_release(GlQueue *q, uint64_t serial);
 void gl_queue_fini(GlQueue *q);
