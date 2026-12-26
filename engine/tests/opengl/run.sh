@@ -10,7 +10,7 @@ clang "${flags[@]}" pages_test.c -o "$tmp/pages"
 glslc --target-env=opengl dispatch.comp -o "$tmp/dispatch.spv"
 glslc --target-env=opengl triangle.vert -o "$tmp/vert.spv"
 glslc --target-env=opengl triangle.frag -o "$tmp/frag.spv"
-clang "${flags[@]}" replay_test.c gl_replay.c "$runtime/gfx_shader.c" -o "$tmp/replay" -lSDL3 -lGL -lcrypto
+clang "${flags[@]}" -DGL_REPLAY_TEST replay_test.c gl_replay.c "$runtime/gfx_shader.c" -o "$tmp/replay" -lSDL3 -lGL -lcrypto
 cd "$tmp"
 timeout --kill-after=5s 120s ./replay || {
     status=$?
