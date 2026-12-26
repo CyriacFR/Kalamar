@@ -716,7 +716,12 @@ static struct {
     volatile int32_t live;         // the acquire does not pace
 } li = {.lock = PLAT_MUTEX_INIT};
 
-static int late_input(void) { return low_latency() && cfg_bool("TOTK_LATE_INPUT") && !cfg_bool("TOTK_FRAME_QUEUE"); }
+// On 30 Hz swap intervals (e.g. Splatoon 3's plaza), the (1 + pending) * period - lead gate waits nearly 50 ms
+// whenever a frame's read overlaps its previous present, throttling a 30 fps frame down to ~20 fps.
+static int late_input(void) {
+    return low_latency() && cfg_bool("TOTK_LATE_INPUT") && !cfg_bool("TOTK_FRAME_QUEUE") &&
+           __atomic_load_n(&flight_swap_interval, __ATOMIC_RELAXED) < 2;
+}
 
 // With input first (input_first.c) the frame reads the controllers at the start of its calc, just after its draw handed
 // the previous frame to the present thread and usually before that frame's present: the read belongs to the present
