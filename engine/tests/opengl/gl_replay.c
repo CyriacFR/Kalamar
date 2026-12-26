@@ -260,11 +260,14 @@ typedef struct {
     GLint max_storage, alignment, uniform_alignment;
     uint64_t handles[GL_GUEST_STAGES][128];
     GLuint buffers[GL_GUEST_STAGES][32];
+    GLuint tex_cache[64];
+    GLenum tex_tgt_cache[64];
     uint32_t stale[GL_GUEST_STAGES];
     unsigned touched_units;
     unsigned dirty;
     int verify_bindings;
     int direct_ubo;
+    void (*bind_tex_unit)(GLuint, GLuint);
     uint32_t groups[3];
     uint32_t base_instance;
     GLint max_units, max_ubos;
@@ -413,7 +416,9 @@ static int apply_bindings(GlBindings *s, const GlProgram *program, const GlResou
                                     : r->type == 0x105 ? 2
                                                        : r->type == 3],
                    sampler = 0;
-            glActiveTexture(GL_TEXTURE0 + r->binding);
+            int use_dsa = s->bind_tex_unit && !s->verify_bindings && r->binding < 64;
+            if (!use_dsa)
+                glActiveTexture(GL_TEXTURE0 + r->binding);
             if (handle) {
                 unsigned tid = handle & 0xfffff, sid = (handle >> 20) & 0xfff;
                 size_t j = 0;
@@ -422,6 +427,7 @@ static int apply_bindings(GlBindings *s, const GlProgram *program, const GlResou
                 if (j == res->count) {
                     if (!mem.queue || !mem.queue->combined || !mem.queue->combined(tid, sid, target, &image, &sampler))
                         return 0;
+                    s->tex_cache[0] = 0;
                 } else {
                     if (res->combined[j].target != target)
                         return 0;
@@ -431,13 +437,26 @@ static int apply_bindings(GlBindings *s, const GlProgram *program, const GlResou
                 if (s->verify_bindings && (!glIsTexture(image) || !glIsSampler(sampler)))
                     return 0;
             }
-            glBindTexture(target, image);
+            if (use_dsa) {
+                if (s->tex_cache[r->binding] != image || s->tex_tgt_cache[r->binding] != target) {
+                    s->bind_tex_unit(r->binding, image);
+                    s->tex_cache[r->binding] = image;
+                    s->tex_tgt_cache[r->binding] = target;
+                }
+            } else {
+                glBindTexture(target, image);
+                if (r->binding < 64) {
+                    s->tex_cache[r->binding] = image;
+                    s->tex_tgt_cache[r->binding] = target;
+                }
+            }
             glBindSampler(r->binding, sampler);
             if (s->touched_units <= r->binding)
                 s->touched_units = r->binding + 1;
         }
     }
-    glActiveTexture(GL_TEXTURE0);
+    if (!s->bind_tex_unit || s->verify_bindings)
+        glActiveTexture(GL_TEXTURE0);
     s->dirty = 0;
     return 1;
 }
@@ -976,11 +995,16 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
     static struct {
         SDL_GLContext ctx;
         GLint max_units, max_ubos, max_storage, alignment, uniform_alignment;
+        void (*bind_tex_unit)(GLuint, GLuint);
     } limits;
     SDL_GLContext ctx = SDL_GL_GetCurrentContext();
     if (!ctx || limits.ctx != ctx) {
+        GLint major = 0, minor = 0;
         limits.ctx = ctx;
         limits.max_units = limits.max_ubos = limits.max_storage = limits.alignment = limits.uniform_alignment = 0;
+        limits.bind_tex_unit = NULL;
+        glGetIntegerv(GL_MAJOR_VERSION, &major);
+        glGetIntegerv(GL_MINOR_VERSION, &minor);
         glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &limits.max_units);
         glGetIntegerv(GL_MAX_UNIFORM_BUFFER_BINDINGS, &limits.max_ubos);
         glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &limits.uniform_alignment);
@@ -988,7 +1012,10 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
             glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, &limits.max_storage);
             glGetIntegerv(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, &limits.alignment);
         }
+        if ((major > 4 || (major == 4 && minor >= 5)) || SDL_GL_ExtensionSupported("GL_ARB_direct_state_access"))
+            limits.bind_tex_unit = (void (*)(GLuint, GLuint))SDL_GL_GetProcAddress("glBindTextureUnit");
     }
+    bindings.bind_tex_unit = limits.bind_tex_unit;
     bindings.max_units = limits.max_units;
     bindings.max_ubos = limits.max_ubos;
     bindings.max_storage = limits.max_storage;
@@ -1267,6 +1294,7 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
                             glGenTextures(1, &frame->color);
                             tex[0] = frame->color;
                         }
+                        bindings.tex_cache[0] = 0;
                         glBindTexture(GL_TEXTURE_2D, tex[0]);
                         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
                         glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, blocks ? GL_RGBA_INTEGER : GL_RGBA,
