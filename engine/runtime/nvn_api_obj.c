@@ -713,6 +713,7 @@ static struct {
     uint64_t slot, period, lead;   // of the newest present
     uint64_t work[LL_FRAMES];
     unsigned n;
+    int slow_period;              // published by the present thread for input reads
     volatile int32_t live;         // the acquire does not pace
 } li = {.lock = PLAT_MUTEX_INIT};
 
@@ -720,7 +721,7 @@ static struct {
 // whenever a frame's read overlaps its previous present, throttling a 30 fps frame down to ~20 fps.
 static int late_input(void) {
     return low_latency() && cfg_bool("TOTK_LATE_INPUT") && !cfg_bool("TOTK_FRAME_QUEUE") &&
-           __atomic_load_n(&flight_swap_interval, __ATOMIC_RELAXED) < 2;
+           !__atomic_load_n(&li.slow_period, __ATOMIC_RELAXED);
 }
 
 // With input first (input_first.c) the frame reads the controllers at the start of its calc, just after its draw handed
@@ -822,6 +823,8 @@ static void first_gate(void) {
 // At a present held to slot.
 static void li_present(uint64_t now, uint64_t slot, uint64_t period) {
     plat_mutex_lock(&li.lock);
+    // Follow the actual pacing period even when a real-time cap overrides the guest interval.
+    __atomic_store_n(&li.slow_period, period >= 2000000000ull / VSYNC_HZ, __ATOMIC_RELAXED);
     __atomic_store_n(&fd.presents, fd.presents + 1, __ATOMIC_RELAXED);
     if (first_mode()) {
         first_present(now, slot, period);
