@@ -118,6 +118,17 @@ static int link_stages(GlProgram *out, const prog_t *guest, const GfxShader *vs,
     glGetProgramiv(p.host, GL_LINK_STATUS, &linked);
     if (glGetError() != GL_NO_ERROR || !linked)
         goto fail;
+    GLint blocks = 0;
+    glGetProgramiv(p.host, GL_ACTIVE_UNIFORM_BLOCKS, &blocks);
+    for (GLint i = 0; i < blocks; i++) {
+        GLint binding = -1, bytes = 0;
+        glGetActiveUniformBlockiv(p.host, i, GL_UNIFORM_BLOCK_BINDING, &binding);
+        glGetActiveUniformBlockiv(p.host, i, GL_UNIFORM_BLOCK_DATA_SIZE, &bytes);
+        if ((unsigned)binding < sizeof p.uniform_bytes / sizeof p.uniform_bytes[0] && bytes > p.uniform_bytes[binding])
+            p.uniform_bytes[binding] = bytes;
+    }
+    if (glGetError() != GL_NO_ERROR)
+        goto fail;
     gl_program_fini(out);
     *out = p;
     return 1;
@@ -378,8 +389,12 @@ static int apply_bindings(GlBindings *s, const GlProgram *program, const GlResou
             GLintptr src = bind_range_id(mem, GL_COPY_READ_BUFFER, a->addr, a->size, &src_id);
             if (src < 0 || a->size > 65536)
                 return 0;
-            if (s->direct_ubo && s->uniform_alignment > 0 && !(src % s->uniform_alignment)) {
+            // A short range cannot supply the zero tail of a larger shader block.
+            if (s->direct_ubo && s->uniform_alignment > 0 && !(src % s->uniform_alignment) &&
+                r->binding < sizeof program->uniform_bytes / sizeof program->uniform_bytes[0] &&
+                program->uniform_bytes[r->binding] > 0 && a->size >= (unsigned)program->uniform_bytes[r->binding]) {
                 glBindBufferRange(GL_UNIFORM_BUFFER, r->binding, src_id, src, a->size);
+                s->stale[stage] |= 1u << slot;
                 continue;
             }
             GLuint *u = &s->buffers[stage][slot];
@@ -504,63 +519,51 @@ static SDL_FunctionPointer tex_barrier_fn(void) {
     SDL_GLContext ctx = SDL_GL_GetCurrentContext();
     if (!ctx || cached.ctx != ctx) {
         cached.ctx = ctx;
-        cached.fn = SDL_GL_GetProcAddress("glTextureBarrier");
-        if (!cached.fn)
+        GLint major = 0, minor = 0;
+        glGetIntegerv(GL_MAJOR_VERSION, &major);
+        glGetIntegerv(GL_MINOR_VERSION, &minor);
+        cached.fn = NULL;
+        if (major > 4 || (major == 4 && minor >= 5) || SDL_GL_ExtensionSupported("GL_ARB_texture_barrier"))
+            cached.fn = SDL_GL_GetProcAddress("glTextureBarrier");
+        if (!cached.fn && SDL_GL_ExtensionSupported("GL_NV_texture_barrier"))
             cached.fn = SDL_GL_GetProcAddress("glTextureBarrierNV");
     }
     return cached.fn;
 }
 
-enum { RT_POOL_MAX = 128, RT_TRASH_MAX = 128 };
-typedef struct {
-    int w, h;
-    GLenum fmt;
-    GLuint tex;
-} RtPoolEntry;
-static RtPoolEntry rt_pool[RT_POOL_MAX], rt_trash[RT_TRASH_MAX];
-static unsigned rt_pool_n, rt_trash_n;
-static void rt_pool_put(int w, int h, GLenum fmt, GLuint tex) {
+// Bound pending and reusable storage together. Charge at least RGBA8, and
+// conservatively charge 16 bytes per pixel for other storage formats.
+enum { RT_BUDGET = 64 * 1024 * 1024 };
+static void rt_retire(GlQueue *q, int w, int h, GLenum fmt, GLuint tex) {
     if (!tex)
         return;
-    if (rt_pool_n >= RT_POOL_MAX) {
-        glDeleteTextures(1, &rt_pool[0].tex);
-        memmove(rt_pool, rt_pool + 1, (RT_POOL_MAX - 1) * sizeof *rt_pool);
-        rt_pool_n = RT_POOL_MAX - 1;
+    size_t bpp = fmt == GL_RGBA8 || fmt == GL_SRGB8_ALPHA8 ? 4 : fmt == GL_RGBA16F ? 8 : 16;
+    if (w <= 0 || h <= 0 || (size_t)w > RT_BUDGET / bpp / h) {
+        glDeleteTextures(1, &tex);
+        return;
     }
-    rt_pool[rt_pool_n++] = (RtPoolEntry){w, h, fmt, tex};
+    size_t bytes = (size_t)w * h * bpp;
+    while (q->recycled_count == sizeof q->recycled / sizeof *q->recycled || q->recycled_bytes > RT_BUDGET - bytes) {
+        glDeleteTextures(1, &q->recycled[0].texture);
+        q->recycled_bytes -= q->recycled[0].bytes;
+        memmove(q->recycled, q->recycled + 1, --q->recycled_count * sizeof *q->recycled);
+    }
+    q->recycled[q->recycled_count++] = (typeof(*q->recycled)){w, h, fmt, tex, bytes, 0};
+    q->recycled_bytes += bytes;
 }
-static GLuint rt_pool_take(int w, int h, GLenum fmt) {
-    for (unsigned i = rt_pool_n; i > 0; i--) {
-        RtPoolEntry *e = &rt_pool[i - 1];
-        if (e->w == w && e->h == h && e->fmt == fmt) {
-            GLuint t = e->tex;
-            rt_pool[i - 1] = rt_pool[--rt_pool_n];
-            return t;
+static GLuint rt_pool_take(GlQueue *q, int w, int h, GLenum fmt) {
+    for (size_t i = q->recycled_count; i > 0; i--) {
+        typeof(*q->recycled) *e = &q->recycled[i - 1];
+        if (e->ready && e->width == w && e->height == h && e->format == fmt) {
+            GLuint tex = e->texture;
+            q->recycled_bytes -= e->bytes;
+            q->recycled_count--;
+            memmove(e, e + 1, (q->recycled_count + 1 - i) * sizeof *e);
+            return tex;
         }
     }
     return 0;
 }
-static void rt_trash_push(int w, int h, GLenum fmt, GLuint tex) {
-    if (!tex)
-        return;
-    if (rt_trash_n < RT_TRASH_MAX)
-        rt_trash[rt_trash_n++] = (RtPoolEntry){w, h, fmt, tex};
-    else
-        glDeleteTextures(1, &tex);
-}
-static void rt_pool_flush(void) {
-    for (unsigned i = 0; i < rt_trash_n; i++)
-        rt_pool_put(rt_trash[i].w, rt_trash[i].h, rt_trash[i].fmt, rt_trash[i].tex);
-    rt_trash_n = 0;
-}
-static void rt_pool_clear(void) {
-    for (unsigned i = 0; i < rt_pool_n; i++)
-        glDeleteTextures(1, &rt_pool[i].tex);
-    for (unsigned i = 0; i < rt_trash_n; i++)
-        glDeleteTextures(1, &rt_trash[i].tex);
-    rt_pool_n = rt_trash_n = 0;
-}
-
 GlFrame *gl_queue_target(GlQueue *q, uint64_t serial) { return find_target(q, serial, 0, 0); }
 void gl_queue_release(GlQueue *q, uint64_t serial) {
     GlDepth **at = &q->depths;
@@ -580,7 +583,7 @@ void gl_queue_release(GlQueue *q, uint64_t serial) {
         if (t->serial != serial)
             continue;
         if (t->color && t->width > 0 && t->height > 0 && t->format != GL_RGBA16UI && t->format != GL_RGBA32UI) {
-            rt_trash_push(t->width, t->height, t->format, t->color);
+            rt_retire(q, t->width, t->height, t->format, t->color);
             t->color = 0;
         }
         gl_frame_fini(t);
@@ -595,7 +598,8 @@ void gl_queue_fini(GlQueue *q) {
         gl_frame_fini(&q->targets[--q->count]);
     while (q->depths)
         gl_queue_release(q, q->depths->serial);
-    rt_pool_clear();
+    while (q->recycled_count)
+        glDeleteTextures(1, &q->recycled[--q->recycled_count].texture);
     free(q->targets);
     *q = (GlQueue){0};
 }
@@ -1254,16 +1258,16 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
                         // Copy the stored bytes unchanged when switching transfer functions.
                         previous = frame->color;
                         glGenTextures(1, &tex[0]);
-                    } else if (queue && !blocks && (pooled = rt_pool_take(width, height, format))) {
+                    } else if (queue && !blocks && (pooled = rt_pool_take(queue, width, height, format))) {
                         if (frame->color)
-                            rt_trash_push(frame->width, frame->height, frame->format, frame->color);
+                            rt_retire(queue, frame->width, frame->height, frame->format, frame->color);
                         frame->color = pooled;
                         tex[0] = pooled;
                     }
                     if (!pooled) {
                         if (queue && !previous && (!frame->color || (frame->width > 0 && frame->height > 0 && !blocks))) {
                             if (frame->color)
-                                rt_trash_push(frame->width, frame->height, frame->format, frame->color);
+                                rt_retire(queue, frame->width, frame->height, frame->format, frame->color);
                             glGenTextures(1, &frame->color);
                             tex[0] = frame->color;
                         }
@@ -1931,9 +1935,11 @@ uint64_t gl_queue_submit(GlQueue *q, const uint64_t *handles, int n, const GlRes
             return 0;
     }
     glFinish();
-    rt_pool_flush();
+
     if (glGetError() != GL_NO_ERROR)
         return 0;
+    for (size_t i = 0; i < q->recycled_count; i++)
+        q->recycled[i].ready = 1;
     return ++q->completed;
 }
 

@@ -22,6 +22,8 @@ typedef struct {
     uint64_t serial;
     GLuint host;
     GlStage stage[2];
+    // Required bytes by binding. Unknown and larger binding indices use padded banks.
+    GLint uniform_bytes[96];
     int compute;
 } GlProgram;
 // Both OpenGL shaders must outlive the program, which borrows their reflection.
@@ -69,6 +71,15 @@ typedef struct GlDepth {
 GLuint gl_depth_source(GlDepth *depth);
 typedef struct {
     GlFrame *targets;
+    // Entries become reusable only after this queue completes a submit.
+    struct {
+        int width, height;
+        GLenum format;
+        GLuint texture;
+        size_t bytes;
+        int ready;
+    } recycled[128];
+    size_t recycled_count, recycled_bytes;
     GlDepth *depths;
     size_t count, capacity;
     dpool_t textures, samplers;

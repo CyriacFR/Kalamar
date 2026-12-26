@@ -42,3 +42,26 @@ The replay code expects trusted, in-process command structures and a dedicated G
 to runtime objects and does not parse external recordings. It implements a subset of the commands and
 rejects unsupported operations. It does not provide guest shader translation, a game memory manager,
 complete synchronization, or a usable game backend. The normal engine build never compiles this directory.
+
+### Optional replay paths
+
+Set GL_DIRECT_UBO=1 to bind an aligned guest range directly when it covers the entire
+linked uniform block. Smaller or unknown ranges keep the zero-padded copy. The compute
+fixture binds the same 16 bytes to an exact block and a larger block with a zero tail.
+Nonzero data immediately after the guest range must stay invisible to the shader.
+
+Set GL_TEX_BARRIER=1 to request in-place depth feedback on OpenGL 4.5 or newer, or with
+the ARB or NV texture barrier extension. Other contexts take an ordered snapshot. The
+depth test checks the selected image during replay and snapshot isolation outside replay.
+
+Run the following on Mesa llvmpipe to exercise both paths and the older context fallback.
+
+```sh
+for direct in 0 1; do
+    for barrier in 0 1; do
+        GL_DIRECT_UBO=$direct GL_TEX_BARRIER=$barrier bash run.sh || exit 1
+    done
+done
+MESA_GL_VERSION_OVERRIDE=4.3 MESA_EXTENSION_OVERRIDE="-GL_ARB_texture_barrier -GL_NV_texture_barrier" \
+    GL_DIRECT_UBO=1 GL_TEX_BARRIER=1 bash run.sh
+```
