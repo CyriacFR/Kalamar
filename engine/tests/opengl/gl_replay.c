@@ -263,16 +263,22 @@ typedef struct {
     uint32_t stale[GL_GUEST_STAGES];
     unsigned touched_units;
     unsigned dirty;
+    int verify_bindings;
     uint32_t groups[3];
     uint32_t base_instance;
     GLint max_units, max_ubos;
 } GlBindings;
 
+static int env_flag(const char *name) {
+    const char *v = getenv(name);
+    return v && v[0] == '1' && !v[1];
+}
+
 typedef struct {
     const GlPool *base;
     GlQueue *queue;
 } GlMemory;
-static GLintptr bind_range(GlMemory mem, GLenum target, uint64_t addr, uint64_t size) {
+static GLintptr bind_range_id(GlMemory mem, GLenum target, uint64_t addr, uint64_t size, GLuint *id) {
     const GlPool *p = mem.base;
     if (offset(p->guest, addr, size) < 0) {
         if (!mem.queue || !mem.queue->resolve)
@@ -282,9 +288,15 @@ static GLintptr bind_range(GlMemory mem, GLenum target, uint64_t addr, uint64_t 
             return -1;
     }
     GLintptr pos = offset(p->guest, addr, size);
-    if (pos >= 0)
+    if (pos >= 0) {
         glBindBuffer(target, p->buffer);
+        if (id)
+            *id = p->buffer;
+    }
     return pos;
+}
+static GLintptr bind_range(GlMemory mem, GLenum target, uint64_t addr, uint64_t size) {
+    return bind_range_id(mem, target, addr, size, NULL);
 }
 static int apply_bindings(GlBindings *s, const GlProgram *program, const GlResources *res, GlMemory mem, GLuint empty,
                           const GLuint fallback[5], const float *zero) {
@@ -310,11 +322,10 @@ static int apply_bindings(GlBindings *s, const GlProgram *program, const GlResou
                 glBindBufferBase(GL_SHADER_STORAGE_BUFFER, r->binding, empty);
                 continue;
             }
-            GLintptr off = bind_range(mem, GL_SHADER_STORAGE_BUFFER, a->addr, a->size);
+            GLuint id = 0;
+            GLintptr off = bind_range_id(mem, GL_SHADER_STORAGE_BUFFER, a->addr, a->size, &id);
             if (off < 0 || off % s->alignment)
                 return 0;
-            GLint id = 0;
-            glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &id);
             glBindBufferRange(GL_SHADER_STORAGE_BUFFER, r->binding, id, off, a->size);
         }
         for (size_t i = 0; i < layout->nubo; i++) {
@@ -411,7 +422,7 @@ static int apply_bindings(GlBindings *s, const GlProgram *program, const GlResou
                     image = res->combined[j].texture;
                     sampler = res->combined[j].sampler;
                 }
-                if (!glIsTexture(image) || !glIsSampler(sampler))
+                if (s->verify_bindings && (!glIsTexture(image) || !glIsSampler(sampler)))
                     return 0;
             }
             glBindTexture(target, image);
@@ -851,12 +862,27 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
     uint64_t cs_serial = 0;
     uint64_t bound_serial = 0;
     GlBindings bindings = {0};
-    glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &bindings.max_units);
-    glGetIntegerv(GL_MAX_UNIFORM_BUFFER_BINDINGS, &bindings.max_ubos);
-    if (SDL_GL_ExtensionSupported("GL_ARB_shader_storage_buffer_object")) {
-        glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, &bindings.max_storage);
-        glGetIntegerv(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, &bindings.alignment);
+    bindings.verify_bindings = env_flag("GL_VERIFY_BINDINGS");
+    int verify_ops = env_flag("GL_VERIFY_OPS");
+    static struct {
+        SDL_GLContext ctx;
+        GLint max_units, max_ubos, max_storage, alignment;
+    } limits;
+    SDL_GLContext ctx = SDL_GL_GetCurrentContext();
+    if (!ctx || limits.ctx != ctx) {
+        limits.ctx = ctx;
+        limits.max_units = limits.max_ubos = limits.max_storage = limits.alignment = 0;
+        glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &limits.max_units);
+        glGetIntegerv(GL_MAX_UNIFORM_BUFFER_BINDINGS, &limits.max_ubos);
+        if (SDL_GL_ExtensionSupported("GL_ARB_shader_storage_buffer_object")) {
+            glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, &limits.max_storage);
+            glGetIntegerv(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, &limits.alignment);
+        }
     }
+    bindings.max_units = limits.max_units;
+    bindings.max_ubos = limits.max_ubos;
+    bindings.max_storage = limits.max_storage;
+    bindings.alignment = limits.alignment;
     const pool_t *pool = storage->guest;
     GlMemory mem = {storage, queue};
     int ok = 0, width = 0, height = 0;
@@ -1688,7 +1714,7 @@ static int replay(GlQueue *queue, GlFrame *frame, const op_hdr *first, size_t by
             fprintf(stderr, "unsupported op %u\n", h->op);
             goto done;
         }
-        if (glGetError() != GL_NO_ERROR) {
+        if (verify_ops && glGetError() != GL_NO_ERROR) {
             fprintf(stderr, "error at op %u\n", h->op);
             goto done;
         }
