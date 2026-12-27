@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { configureSound, play } from "../sound/engine";
 import { LANGS, errorText, useI18n, type Key, type TFn } from "../i18n";
-import { api, installApi, toAppError, updateApi, type BundleManifest, type Change, type DataFolder, type Schema, type SchemaField, type SettingsState, type UpdateChannel } from "../api";
+import { api, DEFAULT_GRAPHICS_PREFS, installApi, toAppError, updateApi, type BundleManifest, type Change, type DataFolder, type GraphicsPrefs, type Schema, type SchemaField, type SettingsState, type UpdateChannel } from "../api";
 import { useApp, type Notice } from "../ctx";
 import { NoticeBar } from "../ui";
 import { ImportBox } from "../MigrationNotice";
@@ -37,6 +37,52 @@ function Switch({ checked, onChange, label, hint }: { checked: boolean; onChange
       <span className="switch"><input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} /><span className="switch-ui" aria-hidden="true" /></span>
       <span className="switch-text"><span className="switch-label">{label}</span>{hint && <span className="hint">{hint}</span>}</span>
     </label>
+  );
+}
+
+function SegRow<T extends string>({ id, label, value, options, onChange }: { id: string; label: string; value: T; options: { value: T; label: string }[]; onChange: (v: T) => void }) {
+  return (
+    <div className="row">
+      <span id={id}>{label}</span>
+      <div className="seg" role="radiogroup" aria-labelledby={id}>
+        {options.map((o) => (
+          <button key={o.value} type="button" role="radio" aria-checked={value === o.value} className={`seg-btn ${value === o.value ? "on" : ""}`} onClick={() => onChange(o.value)}>
+            {o.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+
+function GraphicsBlock() {
+  const { t } = useI18n();
+  const { config, setConfig, fail, advanced } = useApp();
+  const prefs: GraphicsPrefs = config?.graphics ?? DEFAULT_GRAPHICS_PREFS;
+  const save = (patch: Partial<GraphicsPrefs>) => void api.setGraphicsPrefs({ ...prefs, ...patch }).then(setConfig).catch(fail);
+  const triOpts = [
+    { value: "auto" as const, label: t("set.graphics.tri.auto") },
+    { value: "on" as const, label: t("set.graphics.tri.on") },
+    { value: "off" as const, label: t("set.graphics.tri.off") },
+  ];
+  return (
+    <div className="set-block">
+      <div className="set-block-head"><h3>{t("set.graphics")}</h3></div>
+      <SegRow id="gfx-mode" label={t("set.graphics.mode")} value={prefs.operation_mode} onChange={(v) => save({ operation_mode: v })} options={[
+        { value: "auto", label: t("set.graphics.mode.auto") },
+        { value: "docked", label: t("set.graphics.mode.docked") },
+        { value: "handheld", label: t("set.graphics.mode.handheld") },
+      ]} />
+      {advanced && (
+        <>
+          <SegRow id="gfx-late" label={t("set.graphics.late_input")} value={prefs.late_input} onChange={(v) => save({ late_input: v })} options={triOpts} />
+          <p className="hint">{t("set.graphics.late_input.hint")}</p>
+          <SegRow id="gfx-async" label={t("set.graphics.replay_async")} value={prefs.replay_async} onChange={(v) => save({ replay_async: v })} options={triOpts} />
+          <SegRow id="gfx-ubo" label={t("set.graphics.ubo_snapshot")} value={prefs.ubo_snapshot} onChange={(v) => save({ ubo_snapshot: v })} options={triOpts} />
+        </>
+      )}
+    </div>
   );
 }
 
@@ -349,6 +395,7 @@ export default function Settings({ notify }: { notify: (n: Notice | null) => voi
     body = (
       <>
         <div className="set-rows">{rows("display")}</div>
+        <GraphicsBlock />
         <div className="set-block">
           <div className="set-block-head"><h3>{t("set.window")}</h3></div>
           <Switch checked={config?.ui.minimize_on_play ?? false} onChange={(v) => config && void api.setUiPrefs({ ...config.ui, minimize_on_play: v }).then(setConfig).catch(fail)}

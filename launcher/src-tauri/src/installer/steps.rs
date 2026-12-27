@@ -1593,6 +1593,11 @@ pub struct UpdateCheck {
 /// Whether the game installed in `install_dir` (a finished install of the wizard or of the pre-release installer, with its executable)
 /// can be updated to the bundled source, and what that would redo. `None` for anything else.
 pub fn update_check(install_dir: &Path, bundle_dir: &Path) -> Option<UpdateCheck> {
+    update_check_for(install_dir, bundle_dir, None)
+}
+
+/// Same as [`update_check`], honoring an optional `cpu_target` preference (`"auto"`, `"v2"`, or `"v3"`).
+pub fn update_check_for(install_dir: &Path, bundle_dir: &Path, cpu_target: Option<&str>) -> Option<UpdateCheck> {
     let lay = Layout::new(install_dir);
     let (kind, _) = folder_kind(install_dir);
     if matches!(kind, "wizard" | "kit")
@@ -1626,7 +1631,7 @@ pub fn update_check(install_dir: &Path, bundle_dir: &Path) -> Option<UpdateCheck
         return None; // an unfinished install: the wizard offers to resume it
     }
     let manifest = bundle::load_manifest(bundle_dir)?;
-    let req = InstallRequest { install_dir: install_dir.display().to_string(), ..Default::default() };
+    let req = InstallRequest { install_dir: install_dir.display().to_string(), cpu_target: cpu_target.map(str::to_string), ..Default::default() };
     let run = dry_run(&req, Some(bundle_dir));
     let (steps, eta, eta_max) = planned_steps(&run, &manifest.commit);
     // A build tool missing from the system is no update: the step that checks them has no work of its own.
