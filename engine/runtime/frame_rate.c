@@ -281,7 +281,13 @@ static void world_clock(double dt, double step) {
         return;
     }
     if (!step_word) step = dt > STEP_MAX_S ? STEP_MAX_S : dt;   // whole-vsync steps: the display time stands in
-    atomic_store_explicit(&world_us, w + (int64_t)(step * 1e6 + 0.5), memory_order_relaxed);
+    // Keep fractional microseconds across frames. Rounding every 30 Hz step to
+    // 33333 us makes an input due at 100 ms miss the third frame.
+    static double remainder_us;
+    double elapsed_us = step * 1e6 + remainder_us;
+    int64_t whole_us = (int64_t)(elapsed_us + 0.5);
+    remainder_us = elapsed_us - whole_us;
+    atomic_store_explicit(&world_us, w + whole_us, memory_order_relaxed);
 }
 
 void frame_step_present(uint64_t display_ns, int interval) {
