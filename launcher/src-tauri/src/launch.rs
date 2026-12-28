@@ -48,7 +48,28 @@ pub const OWNED_ENV: &[&str] = &[
     "SPLAT3_MATCH_REVEAL", "SPLAT3_MATCH_WAIT", "SPLAT3_MATCH_SHOTS", "SPLAT3_MATCH_PLAY", "SPLAT3_MATCH_ON_ERROR", "SPLAT3_MATCH_TIMEOUTS", "SPLAT3_MATCH_DIAG", "SPLAT3_MATCH_CMD", "SPLAT3_MATCH_LOADOUT", "SPLAT3_MATCH_STAGES",
     // Discord presence (discord/mod.rs): set below for every launch; the engine's test pipe name never reaches a game
     "SPLAT3_DISCORD_PRESENCE", "SPLAT3_DISCORD_IPC",
+    "TOTK_OPERATION_MODE", "TOTK_LATE_INPUT", "TOTK_REPLAY_ASYNC", "TOTK_UBO_SNAPSHOT",
 ];
+
+/// Converts persisted graphics and performance preferences into launch environment variables.
+pub fn graphics_env(prefs: &crate::config::GraphicsPrefs) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    if matches!(prefs.operation_mode.as_str(), "docked" | "handheld") {
+        env.push(("TOTK_OPERATION_MODE".into(), prefs.operation_mode.clone()));
+    }
+    for (key, val) in [
+        ("TOTK_LATE_INPUT", prefs.late_input.as_str()),
+        ("TOTK_REPLAY_ASYNC", prefs.replay_async.as_str()),
+        ("TOTK_UBO_SNAPSHOT", prefs.ubo_snapshot.as_str()),
+    ] {
+        match val {
+            "on" => env.push((key.into(), "1".into())),
+            "off" => env.push((key.into(), "0".into())),
+            _ => {}
+        }
+    }
+    env
+}
 
 /// The prefix the runtime documents its variables under and reads first (`KLM_FPS_LIMIT`, `KLM_MATCH`).
 pub const ENV_PREFIX: &str = "KLM_";
@@ -633,6 +654,30 @@ mod tests {
         // what the interface shows: the documented names only
         let shown = shown_env(&[("SPLAT3_START".into(), "hub".into()), ("PATH".into(), "p".into())]);
         assert_eq!(shown, [("KLM_START".to_string(), "hub".to_string()), ("PATH".to_string(), "p".to_string())]);
+    }
+
+    #[test]
+    fn graphics_env_maps_performance_overrides() {
+        use crate::config::GraphicsPrefs;
+        assert!(graphics_env(&GraphicsPrefs::default()).is_empty());
+
+        let vk = graphics_env(&GraphicsPrefs {
+            operation_mode: "handheld".into(),
+            late_input: "off".into(),
+            replay_async: "on".into(),
+            ubo_snapshot: "off".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            vk,
+            vec![
+                ("TOTK_OPERATION_MODE".into(), "handheld".into()),
+                ("TOTK_LATE_INPUT".into(), "0".into()),
+                ("TOTK_REPLAY_ASYNC".into(), "1".into()),
+                ("TOTK_UBO_SNAPSHOT".into(), "0".into()),
+            ]
+        );
+
     }
 
     #[test]

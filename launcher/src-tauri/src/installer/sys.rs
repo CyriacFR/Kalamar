@@ -407,6 +407,34 @@ pub fn cpu_level() -> Option<&'static str> {
     None
 }
 
+/// Applies an optional user CPU target preference (`"auto"`, `"v2"`, `"v3"`) to the detected host level without ever
+/// selecting a target unsupported by the host.
+pub fn resolve_cpu_target(host: Option<&'static str>, pref: Option<&str>) -> Option<&'static str> {
+    match pref {
+        Some("v2") => host.map(|_| "v2"),
+        Some("v3") => {
+            if host == Some("v3") {
+                Some("v3")
+            } else {
+                host
+            }
+        }
+        _ => host,
+    }
+}
+
+#[test]
+fn cpu_target_override_never_exceeds_host_capabilities() {
+    assert_eq!(resolve_cpu_target(Some("v3"), None), Some("v3"));
+    assert_eq!(resolve_cpu_target(Some("v3"), Some("auto")), Some("v3"));
+    assert_eq!(resolve_cpu_target(Some("v3"), Some("v2")), Some("v2"));
+    assert_eq!(resolve_cpu_target(Some("v3"), Some("v3")), Some("v3"));
+    assert_eq!(resolve_cpu_target(Some("v2"), Some("v3")), Some("v2"));
+    assert_eq!(resolve_cpu_target(Some("v2"), Some("v2")), Some("v2"));
+    assert_eq!(resolve_cpu_target(None, Some("v2")), None);
+    assert_eq!(resolve_cpu_target(None, Some("v3")), None);
+}
+
 #[test]
 fn cpu_targets_follow_the_complete_feature_set() {
     let all = u32::MAX;

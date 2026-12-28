@@ -139,11 +139,19 @@ pub struct AppInfo {
     pub data_dir: String,
     /// How the data folder was found at this start (moved from an earlier launcher's, kept for this session, ...).
     pub data_folder: crate::datadir::Outcome,
+    /// Detected x86-64 instruction set level (`"v3"`, `"v2"`, or `None` if unsupported).
+    pub cpu_level: Option<&'static str>,
 }
 
 impl AppInfo {
     fn of(state: &AppState) -> AppInfo {
-        AppInfo { name: "Kalamar", version: env!("CARGO_PKG_VERSION"), data_dir: state.data_dir.display().to_string(), data_folder: crate::datadir::current().outcome.clone() }
+        AppInfo {
+            name: "Kalamar",
+            version: env!("CARGO_PKG_VERSION"),
+            data_dir: state.data_dir.display().to_string(),
+            data_folder: crate::datadir::current().outcome.clone(),
+            cpu_level: crate::installer::sys::cpu_level(),
+        }
     }
 }
 
@@ -631,6 +639,12 @@ fn launch_with(state: &AppState, app: AppHandle, slot: Slot, mode: &str, ignore_
     }
     let mut env = step.env.clone();
     env.extend(mode_env);
+    for (k, v) in launch::graphics_env(&cfg.graphics) {
+        let neutral = launch::env_name(&k);
+        if !env.iter().any(|(ek, _)| launch::env_name(ek) == neutral) {
+            env.push((k, v));
+        }
+    }
     // The game's language: "like the launcher" / "like Windows" while the settings file has no `lang` of its own.
     let ini_lang = settings::read_value(&install::ini_path(&root), "lang");
     let lang_env = gamelang::launch_env(&cfg.game_lang_follow, &gamelang::effective_launcher_language(&cfg.language), ini_lang.as_deref());
@@ -1936,6 +1950,13 @@ pub fn set_ui_prefs(state: St, ui: config::UiPrefs) -> AppResult<ConfigView> {
     Ok(config_view(&state))
 }
 
+#[tauri::command]
+pub fn set_graphics_prefs(state: St, graphics: config::GraphicsPrefs) -> AppResult<ConfigView> {
+    let graphics = graphics.sanitize();
+    state.update_config(|c| c.graphics = graphics)?;
+    Ok(config_view(&state))
+}
+
 /// Settings > About: automatic check and channel of the launcher's own updates.
 #[tauri::command]
 pub fn update_set_prefs(app: AppHandle, state: St, prefs: crate::update::UpdatePrefs) -> AppResult<ConfigView> {
@@ -2017,6 +2038,7 @@ pub fn installer_info(app: AppHandle, state: St) -> WizardInfo {
         force_rebuild: false,
         free_build_files: false,
         low_priority: false,
+        cpu_target: Some(cfg.graphics.cpu_target.clone()),
     };
     let st = installer::StateFile::load(&installer::Layout::new(&request.install_dir).state());
     let active = state.installer.active();
@@ -2121,8 +2143,11 @@ fn validate_request(r: &InstallRequest) -> AppResult<InstallRequest> {
 }
 
 #[tauri::command(async)]
-pub fn installer_plan(app: AppHandle, request: InstallRequest) -> AppResult<installer::Plan> {
-    let r = validate_request(&request)?;
+pub fn installer_plan(app: AppHandle, state: St, request: InstallRequest) -> AppResult<installer::Plan> {
+    let mut r = validate_request(&request)?;
+    if r.cpu_target.is_none() {
+        r.cpu_target = Some(state.cfg().graphics.cpu_target.clone());
+    }
     let dir = bundle_dir(&app).map_err(runtime_missing)?;
     Ok(installer::plan(&r, Some(&dir)))
 }
@@ -2138,7 +2163,7 @@ pub fn installer_update_check(app: AppHandle, state: St) -> Option<installer::Up
     let cfg = state.cfg();
     let from_root = cfg.root.as_deref().map(PathBuf::from).and_then(|r| r.parent().and_then(Path::parent).map(Path::to_path_buf));
     let bundle = bundle_dir(&app).ok()?;
-    let mut c = cfg.install.dir.as_deref().map(PathBuf::from).into_iter().chain(from_root).find_map(|d| installer::update_check(&d, &bundle))?;
+    let mut c = cfg.install.dir.as_deref().map(PathBuf::from).into_iter().chain(from_root).find_map(|d| installer::update_check_for(&d, &bundle, Some(&cfg.graphics.cpu_target)))?;
     c.at_close = state.at_close.lock().unwrap_or_else(|p| p.into_inner()).as_ref().is_some_and(|a| a.request.install_dir.eq_ignore_ascii_case(&c.install_dir));
     Some(c)
 }
@@ -2243,7 +2268,10 @@ pub fn installer_start(app: AppHandle, state: St, request: InstallRequest) -> Ap
 /// the link, which waits for it to be closed (`installer::Run::step_compile`); launches wait only the few seconds the
 /// new executable is put in place.
 pub fn start_install(app: &AppHandle, state: &AppState, request: InstallRequest) -> AppResult<Snapshot> {
-    let r = validate_request(&request)?;
+    let mut r = validate_request(&request)?;
+    if r.cpu_target.is_none() {
+        r.cpu_target = Some(state.cfg().graphics.cpu_target.clone());
+    }
     state.shaders.stop();
     let bundle = bundle_dir(app).map_err(runtime_missing)?;
     state.update_config(|c| {

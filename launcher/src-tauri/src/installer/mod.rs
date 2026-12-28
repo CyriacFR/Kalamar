@@ -342,6 +342,9 @@ pub struct InstallRequest {
     pub free_build_files: bool,
     /// Run the build tools below normal priority (off by default: normal priority, faster).
     pub low_priority: bool,
+    /// Optional CPU instruction-set target override (`"auto"`, `"v2"`, or `"v3"`). `None` follows the host CPU.
+    #[serde(default)]
+    pub cpu_target: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -851,7 +854,7 @@ impl Run {
         let mut state = StateFile::load(&lay.state()).unwrap_or_default();
         state.retarget(TARGET);
         Run {
-            cpu: sys::cpu_level(),
+            cpu: sys::resolve_cpu_target(sys::cpu_level(), req.cpu_target.as_deref()),
             inst,
             state,
             lay,
@@ -2049,7 +2052,7 @@ mod steps;
 
 pub use steps::{
     Download, Existing, PREVIOUS_NEW, Plan, PlanStep, RollbackReport, UninstallReport, UpdateCheck, default_candidates, find_existing, first_need, folder_kind, fresh_estimate,
-    needs_player_files, plan, recover_interrupted, rollback, settle_previous, uninstall, update_check,
+    needs_player_files, plan, recover_interrupted, rollback, settle_previous, uninstall, update_check, update_check_for,
 };
 
 #[cfg(test)]

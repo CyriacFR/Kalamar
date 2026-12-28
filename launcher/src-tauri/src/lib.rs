@@ -216,6 +216,7 @@ pub fn run() {
             commands::migration_ack,
             commands::migration_import,
             commands::set_ui_prefs,
+            commands::set_graphics_prefs,
             commands::update_set_prefs,
             update::update_status,
             update::update_confirm_start,
