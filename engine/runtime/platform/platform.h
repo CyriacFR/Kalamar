@@ -104,6 +104,9 @@ uint64_t plat_counter(void);              // the OS's raw monotonic counter (QPC
 uint64_t plat_counter_hz(void);
 void plat_timer_1ms(void);                // asks the OS for timed waits accurate to 1 ms or better (call before threads)
 int plat_power_full(void);                // opts the process out of OS power throttling: 1 done, 0 refused, -1 no such thing
+// For game runs, after the log is open: asks the desktop to run the PC at full performance until the process ends.
+// 1 held, 0 not held or not known to be (why says the case), -1 no such thing (why is left alone).
+int plat_power_hold_game(char *why, size_t n);
 // Hybrid CPUs: finds the performance-core logical processors the process may use, once, before any thread asks; returns
 // their count (0: none to prefer, why says which case). plat_thread_perf_core: the calling thread prefers them; 1 done,
 // 0 refused, -1 nothing selected.
