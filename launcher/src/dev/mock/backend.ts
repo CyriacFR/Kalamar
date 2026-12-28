@@ -752,12 +752,13 @@ export async function handle(cmd: string, args: any): Promise<any> {
   await new Promise((r) => setTimeout(r, 30));
   switch (cmd) {
     case "boot":
-      return { info: { name: "Kalamar", version: "0.1.0", data_dir: "C:\\Users\\user\\AppData\\Roaming\\dev.kalamar.launcher" }, config: view(), status, game, game2: idle, last_run: game.state === "exited" ? game : null, install_active: ["running", "failed", "done"].includes(S.install), migration: null, servers: serversView(), profile, cli: { play: null, minimized: false, invalid: [] } };
-    case "app_info": return { name: "Kalamar", version: "0.1.0", data_dir: "C:\\Users\\user\\AppData\\Roaming\\dev.kalamar.launcher" };
+      return { info: { name: "Kalamar", version: "0.1.0", data_dir: "C:\\Users\\user\\AppData\\Roaming\\dev.kalamar.launcher", cpu_level: "v3" }, config: view(), status, game, game2: idle, last_run: game.state === "exited" ? game : null, install_active: ["running", "failed", "done"].includes(S.install), migration: null, servers: serversView(), profile, cli: { play: null, minimized: false, invalid: [] } };
+    case "app_info": return { name: "Kalamar", version: "0.1.0", data_dir: "C:\\Users\\user\\AppData\\Roaming\\dev.kalamar.launcher", cpu_level: "v3" };
     case "get_config": return view();
     case "set_language": config.language = args.language; return view();
     case "set_game_lang_follow": config.game_lang_follow = args.follow; return view();
     case "game_language_info": return { fonts_ok: S.glfonts, fonts_dir: S.glfonts ? `${ROOT}\build\shared-fonts` : null, like_launcher: ({ fr: "fr", en: "en-US", es: "es", ja: "ja" } as Record<string, string>)[config.language] ?? "en-US" };
+    case "set_cpu_target": config.install = { ...config.install, cpu_target: args.target }; return view();
     case "set_ui_prefs": config.ui = { ...args.ui }; return view();
     case "set_launch_options": Object.assign(config, args.options); return view();
     case "set_lan_enabled": config.lan_enabled = args.enabled; return view();

@@ -1,7 +1,7 @@
 // Settings > Installed game: is it ready, an update, reinstall, roll back, uninstall, the disk. The advanced mode adds
 // what the former installation page showed: the game folder, the files checked, the last log, the last run.
 import { useEffect, useState } from "react";
-import { api, DEFAULT_GRAPHICS_PREFS, installApi, type CpuTarget, type DirCheck, type WizardInfo } from "../../api";
+import { api, installApi, type CpuTarget, type DirCheck, type WizardInfo } from "../../api";
 import { fmtDate, fmtMB, useApp, type Notice } from "../../ctx";
 import { useI18n, type Key } from "../../i18n";
 import { Modal, NoticeBar, Pill, useErrorNotice } from "../../ui";
@@ -111,7 +111,7 @@ export function Installed() {
           <p className="small muted">
             {ready && status?.build_date ? t("set.inst.built", { date: fmtDate(status.build_date, lang) }) : !ready && status?.root && missing ? (advanced ? t("home.missing", { list: missing }) : t("set.inst.missing")) : t("set.inst.none.hint")}
             {disk?.free != null && ` · ${t("set.inst.free", { n: gb(disk.free) })}`}
-            {appInfo?.cpu_level !== undefined && ` · ${appInfo.cpu_level ? t("set.inst.cpu", { level: `x86-64-${appInfo.cpu_level}` }) : t("set.inst.cpu.none")}`}
+            {advanced && appInfo?.cpu_level !== undefined && ` · ${appInfo.cpu_level ? t("set.inst.cpu", { level: `x86-64-${appInfo.cpu_level}` }) : t("set.inst.cpu.none")}`}
           </p>
         </div>
       </div>
@@ -135,17 +135,17 @@ export function Installed() {
 
       {(advanced || !ready) && <GameFolder />}
 
-      {(advanced || appInfo?.cpu_level === "v3") && (
+      {advanced && (
         <div className="set-block">
           <div className="set-block-head"><h3>{t("set.inst.cpu.target")}</h3></div>
           <div className="seg" role="radiogroup" aria-label={t("set.inst.cpu.target")}>
             {(["auto", "v2", "v3"] as CpuTarget[]).map((target) => {
-              const cur = config?.graphics?.cpu_target ?? "auto";
+              const cur = config?.install?.cpu_target || "auto";
               const disabled = target === "v3" && appInfo?.cpu_level !== "v3";
               return (
                 <button key={target} type="button" role="radio" aria-checked={cur === target} disabled={disabled}
                   className={`seg-btn ${cur === target ? "on" : ""}`}
-                  onClick={() => void api.setGraphicsPrefs({ ...(config?.graphics ?? DEFAULT_GRAPHICS_PREFS), cpu_target: target }).then(setConfig).catch(fail)}>
+                  onClick={() => void api.setCpuTarget(target).then(setConfig).catch(fail)}>
                   {t(`set.inst.cpu.target.${target}` as Key)}
                 </button>
               );

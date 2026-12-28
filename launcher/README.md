@@ -7,15 +7,11 @@ sends no telemetry. Tauri 2 (Rust) + Vite + React + TypeScript; Windows.
 The project as a whole (what it is, what is not included, how players install it) is described in the
 [repository's README](../README.md). This page is for people who work on the launcher.
 
-## CPU target and performance settings
+## CPU target of the game
 
-The installer chooses the highest supported CPU level automatically. In Settings, select x86-64-v2 to build
-a portable executable on a v3 machine. A v3 preference on a v2 machine stays at v2. Changing the target
-takes effect when you rebuild the game. An existing executable stays unchanged until then.
-
-Console mode takes effect at the next launch. Advanced settings also let you override late input,
-asynchronous replay and uniform buffer snapshots. Leave them on Auto to keep the runtime defaults.
-An explicit launch profile value takes priority over these preferences.
+The installer builds the game for the CPU level of the PC. The advanced mode (Settings > Installed game) can ask for
+x86-64-v2 on a v3 PC, for a game that also runs on an older one; a level above the PC's is never used. The choice is
+read each time the game is built.
 
 ## Develop
 

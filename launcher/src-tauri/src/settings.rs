@@ -448,8 +448,10 @@ mod tests {
         assert!(validate_field(f(&s, "mouse_sens"), "NaN").is_err());
         assert!(validate_field(f(&s, "mouse_sens"), "-1").is_err());
         assert!(validate_field(f(&s, "stick_deadzone"), "8.5").is_err());
-        assert_eq!(validate_field(f(&s, "render_scale"), "game").unwrap(), "game");
-        assert!(validate_field(f(&s, "render_scale"), "24").is_err());
+        assert_eq!(validate_field(f(&s, "operation_mode"), "handheld").unwrap(), "handheld");
+        assert!(validate_field(f(&s, "operation_mode"), "tv").is_err());
+        // settings the engine has no patch for on this game: offering them would change nothing
+        assert!(s.field("output_res").is_none() && s.field("render_scale").is_none());
     }
 
     #[test]

@@ -112,60 +112,26 @@
       }
     },
     {
-      "key": "output_res",
+      "key": "operation_mode",
       "section": "display",
-      "ini_section": "display",
-      "type": "size",
-      "default": "1920x1080",
-      "min_size": [
-        1280,
-        720
-      ],
-      "max_size": [
-        7680,
-        4320
-      ],
-      "presets": [
-        "1280x720",
-        "1920x1080",
-        "2560x1440",
-        "3840x2160"
-      ],
-      "label": {
-        "fr": "Résolution du jeu",
-        "en": "Game resolution",
-        "es": "Resolución del juego",
-        "ja": "ゲームの解像度"
-      },
-      "help": {
-        "fr": "Taille de l'image et de l'interface. Lue au démarrage.",
-        "en": "Size the game draws in. Read at start.",
-        "es": "Tamaño de la imagen y de la interfaz. Se lee al iniciar.",
-        "ja": "映像とインターフェースの描画サイズです。起動時に読み込まれます。"
-      }
-    },
-    {
-      "key": "render_scale",
-      "section": "display",
-      "ini_section": "display",
-      "type": "choice_int",
-      "default": "game",
+      "ini_section": "language",
+      "type": "enum",
+      "default": "docked",
       "options": [
-        "game"
+        "docked",
+        "handheld"
       ],
-      "min": 25,
-      "max": 400,
       "label": {
-        "fr": "Échelle de rendu 3D (%)",
-        "en": "3D render scale (%)",
-        "es": "Escala de renderizado 3D (%)",
-        "ja": "3D描画スケール（%）"
+        "fr": "Mode de console",
+        "en": "Console mode",
+        "es": "Modo de consola",
+        "ja": "本体モード"
       },
       "help": {
-        "fr": "« game » ou un pourcentage de 25 à 400. Lue au démarrage.",
-        "en": "'game' or a percentage from 25 to 400. Read at start.",
-        "es": "«game» o un porcentaje de 25 a 400. Se lee al iniciar.",
-        "ja": "「game」または25～400のパーセント値です。起動時に読み込まれます。"
+        "fr": "docked : le jeu dessine en 1920x1080, comme sur un téléviseur. handheld : en 1280x720, plus léger pour la carte graphique. Lu au démarrage.",
+        "en": "docked: the game draws in 1920x1080, as on a TV. handheld: in 1280x720, lighter for the graphics card. Read at start.",
+        "es": "docked: el juego dibuja en 1920x1080, como en un televisor. handheld: en 1280x720, más ligero para la tarjeta gráfica. Se lee al iniciar.",
+        "ja": "docked：テレビ接続時と同じ1920x1080で描画します。handheld：1280x720で描画し、グラフィックカードの負担が軽くなります。起動時に読み込まれます。"
       }
     },
     {

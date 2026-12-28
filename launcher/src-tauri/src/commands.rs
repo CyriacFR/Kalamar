@@ -639,12 +639,6 @@ fn launch_with(state: &AppState, app: AppHandle, slot: Slot, mode: &str, ignore_
     }
     let mut env = step.env.clone();
     env.extend(mode_env);
-    for (k, v) in launch::graphics_env(&cfg.graphics) {
-        let neutral = launch::env_name(&k);
-        if !env.iter().any(|(ek, _)| launch::env_name(ek) == neutral) {
-            env.push((k, v));
-        }
-    }
     // The game's language: "like the launcher" / "like Windows" while the settings file has no `lang` of its own.
     let ini_lang = settings::read_value(&install::ini_path(&root), "lang");
     let lang_env = gamelang::launch_env(&cfg.game_lang_follow, &gamelang::effective_launcher_language(&cfg.language), ini_lang.as_deref());
@@ -1950,10 +1944,13 @@ pub fn set_ui_prefs(state: St, ui: config::UiPrefs) -> AppResult<ConfigView> {
     Ok(config_view(&state))
 }
 
+/// Settings > Installed game: the CPU level of the next build of the game.
 #[tauri::command]
-pub fn set_graphics_prefs(state: St, graphics: config::GraphicsPrefs) -> AppResult<ConfigView> {
-    let graphics = graphics.sanitize();
-    state.update_config(|c| c.graphics = graphics)?;
+pub fn set_cpu_target(state: St, target: String) -> AppResult<ConfigView> {
+    if !config::CPU_TARGETS.contains(&target.as_str()) {
+        return Err(AppError::InvalidInput(format!("cpu_target: {target}")));
+    }
+    state.update_config(|c| c.install.cpu_target = target)?;
     Ok(config_view(&state))
 }
 
@@ -2038,7 +2035,7 @@ pub fn installer_info(app: AppHandle, state: St) -> WizardInfo {
         force_rebuild: false,
         free_build_files: false,
         low_priority: false,
-        cpu_target: Some(cfg.graphics.cpu_target.clone()),
+        cpu_target: None, // the setting at the time of the plan or of the start (`with_cpu_target`)
     };
     let st = installer::StateFile::load(&installer::Layout::new(&request.install_dir).state());
     let active = state.installer.active();
@@ -2142,12 +2139,15 @@ fn validate_request(r: &InstallRequest) -> AppResult<InstallRequest> {
     Ok(r)
 }
 
+/// The CPU level is the launcher's setting, read when it is used: a page may hold a request made before it changed.
+fn with_cpu_target(mut r: InstallRequest, state: &AppState) -> InstallRequest {
+    r.cpu_target = Some(state.cfg().install.cpu_target);
+    r
+}
+
 #[tauri::command(async)]
 pub fn installer_plan(app: AppHandle, state: St, request: InstallRequest) -> AppResult<installer::Plan> {
-    let mut r = validate_request(&request)?;
-    if r.cpu_target.is_none() {
-        r.cpu_target = Some(state.cfg().graphics.cpu_target.clone());
-    }
+    let r = with_cpu_target(validate_request(&request)?, &state);
     let dir = bundle_dir(&app).map_err(runtime_missing)?;
     Ok(installer::plan(&r, Some(&dir)))
 }
@@ -2163,7 +2163,7 @@ pub fn installer_update_check(app: AppHandle, state: St) -> Option<installer::Up
     let cfg = state.cfg();
     let from_root = cfg.root.as_deref().map(PathBuf::from).and_then(|r| r.parent().and_then(Path::parent).map(Path::to_path_buf));
     let bundle = bundle_dir(&app).ok()?;
-    let mut c = cfg.install.dir.as_deref().map(PathBuf::from).into_iter().chain(from_root).find_map(|d| installer::update_check_for(&d, &bundle, Some(&cfg.graphics.cpu_target)))?;
+    let mut c = cfg.install.dir.as_deref().map(PathBuf::from).into_iter().chain(from_root).find_map(|d| installer::update_check_for(&d, &bundle, Some(&cfg.install.cpu_target)))?;
     c.at_close = state.at_close.lock().unwrap_or_else(|p| p.into_inner()).as_ref().is_some_and(|a| a.request.install_dir.eq_ignore_ascii_case(&c.install_dir));
     Some(c)
 }
@@ -2268,10 +2268,7 @@ pub fn installer_start(app: AppHandle, state: St, request: InstallRequest) -> Ap
 /// the link, which waits for it to be closed (`installer::Run::step_compile`); launches wait only the few seconds the
 /// new executable is put in place.
 pub fn start_install(app: &AppHandle, state: &AppState, request: InstallRequest) -> AppResult<Snapshot> {
-    let mut r = validate_request(&request)?;
-    if r.cpu_target.is_none() {
-        r.cpu_target = Some(state.cfg().graphics.cpu_target.clone());
-    }
+    let r = with_cpu_target(validate_request(&request)?, state);
     state.shaders.stop();
     let bundle = bundle_dir(app).map_err(runtime_missing)?;
     state.update_config(|c| {
@@ -2281,6 +2278,7 @@ pub fn start_install(app: &AppHandle, state: &AppState, request: InstallRequest)
             update_nsp: r.update_nsp.clone(),
             prod_keys: r.prod_keys.clone(),
             jobs: r.jobs,
+            cpu_target: std::mem::take(&mut c.install.cpu_target),
             pending: true,
         }
     })?;

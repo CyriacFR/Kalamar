@@ -32,7 +32,7 @@ export interface TaskState {
   optional: boolean;
 }
 
-const DISPLAY_KEYS = ["fullscreen", "window_size", "output_res", "fps_limit", "render_scale", "vk_present", "perf_overlay"];
+const DISPLAY_KEYS = ["fullscreen", "window_size", "operation_mode", "fps_limit", "vk_present", "perf_overlay"];
 
 export function taskStates(f: TaskFacts): TaskState[] {
   const keys = Object.keys(f.settings ?? {});

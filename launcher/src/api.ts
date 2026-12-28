@@ -34,22 +34,6 @@ export type DataFolder =
   | { kind: "both"; from: string; left: "game" | "copy" | "data" };
 export interface AppInfo { name: string; version: string; data_dir: string; data_folder?: DataFolder; cpu_level?: string | null }
 export type CpuTarget = "auto" | "v2" | "v3";
-export type OperationMode = "auto" | "docked" | "handheld";
-export type TriMode = "auto" | "on" | "off";
-export interface GraphicsPrefs {
-  cpu_target: CpuTarget;
-  operation_mode: OperationMode;
-  late_input: TriMode;
-  replay_async: TriMode;
-  ubo_snapshot: TriMode;
-}
-export const DEFAULT_GRAPHICS_PREFS: GraphicsPrefs = {
-  cpu_target: "auto",
-  operation_mode: "auto",
-  late_input: "auto",
-  replay_async: "auto",
-  ubo_snapshot: "auto",
-};
 export type LanMode = "lan" | "relay";
 export interface LanPrefs { mode: LanMode; relay_host: string; relay_port: number; room: string; net_log: boolean; bind_any: boolean; lan_address: string }
 /** `last_mode`: what the main "Play" button starts (`original` = full game, `range` = training, `hub` = free roam). */
@@ -61,7 +45,7 @@ export interface Migration { kind: string; source: string; date: number; files: 
 export interface ConfigView {
   root: string | null; translator: string | null; language: string; lan_enabled: boolean; lan: LanPrefs;
   apply_profile: boolean; skip_first_launch: boolean; unlock_all: boolean; unlock_chunks: boolean; relay_exe: string | null; relay_port: number;
-  second_name: string; second_dir: string; match_server: string; ui: UiPrefs; graphics?: GraphicsPrefs;
+  second_name: string; second_dir: string; match_server: string; ui: UiPrefs; install?: { cpu_target?: CpuTarget | "" };
   /** What the game's language follows while the settings file has no `lang`: the launcher's language or Windows'. */
   game_lang_follow: "launcher" | "windows";
   /** The launcher's own updates (only used when the build names an update repository). */
@@ -287,7 +271,7 @@ export const api = {
   migrationAck: () => call<void>("migration_ack"),
   migrationImport: (path: string) => call<Migration>("migration_import", { path }),
   setUiPrefs: (ui: UiPrefs) => call<ConfigView>("set_ui_prefs", { ui }),
-  setGraphicsPrefs: (graphics: GraphicsPrefs) => call<ConfigView>("set_graphics_prefs", { graphics }),
+  setCpuTarget: (target: CpuTarget) => call<ConfigView>("set_cpu_target", { target }),
 };
 
 export function onIconProgress(cb: (p: IconProgress) => void): Promise<UnlistenFn> {
@@ -345,7 +329,7 @@ export type StepId =
   | "checks" | "prereqs" | "sources" | "python" | "exefs" | "hactool" | "romfs" | "lift" | "compile" | "xlate" | "keys" | "layout" | "selftest" | "cleanup";
 export interface InstallRequest {
   install_dir: string; base_nsp: string; update_nsp: string; prod_keys: string; jobs: number; allow_prereqs: boolean; force_rebuild: boolean;
-  free_build_files: boolean; low_priority: boolean; cpu_target?: string | null;
+  free_build_files: boolean; low_priority: boolean;
 }
 /** What an update redoes to the generated C and the objects (installer/incremental.rs `UpdatePreview`). */
 export interface UpdatePreview {
