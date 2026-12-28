@@ -35,6 +35,7 @@
 #include <string.h>
 
 #include "cfg.h"
+#include "curve_step.h"
 #include "host.h"
 #include "input.h"
 #include "mgyro_bench.h"
@@ -210,7 +211,9 @@ static void pitch_share(Cpu *c) { set_sreg(c, 1, mouse_native_active() ? 1.0f : 
 // aimed view's pitch over the yaw's gain (input_mouse_gyro_follow: at most 1 degree a read, toward a pitch at least 10
 // degrees inside its limit, mouse_gyro.h MouseGyroFollow); those turns reach the curve's input like the mouse's and are
 // taken out of the step (followed_at_read). The request is the difference left after the frame rather than a pitch to
-// reach, so it is 0 while nothing is dropped and the controller turns with the mouse alone.
+// reach, so it is 0 while nothing is dropped and the controller turns with the mouse alone. While the game ignores the
+// controller (a dialogue in the lobby), the input does not answer those turns, nor the mouse's: such a frame has no step
+// (curve_step.h; releases up to 0.6.0 took the follow's turns out all the same, and the view shook).
 #define HOST_MOUSE_NATIVE_CURVE (RT_PATCH_PAGE + 0xf40)
 #define HOST_MOUSE_NATIVE_GAIN (RT_PATCH_PAGE + 0xf30)
 #define CAMERA_PITCH 0x16c       // the camera's pitch, -1 to 1
@@ -254,6 +257,7 @@ typedef struct {
     int ok, check;
 } Table;
 static Table tab, ref;
+static CurveStep curve;   // whether the curve's input answers the virtual controller (curve_step.h)
 
 // The view pitch in degrees (up positive) the camera drew in its last frame, from its final view direction.
 static float final_view_pitch(uint64_t cam) {
@@ -391,15 +395,20 @@ static void pitch_curve(Cpu *c) {
         float now;
         memcpy(&now, (const void *)(uintptr_t)(cam + CAMERA_PITCH), sizeof now);
         // the change of the curve's input since the previous frame, less the virtual controller's turns that followed
-        // the view (they are no mouse motion)
-        double followed = followed_at_read, step = (double)input - pz.input - (followed - pz.followed);
+        // the view (they are no mouse motion), as far as the input answers the controller at all
+        int answered = 1;
+        double followed = followed_at_read, step = 0;
+        if (pz.valid)
+            step = curve_step(&curve, input, (double)input - pz.input, pitch_at_read, pitch_at_read - pz.ctrl,
+                              followed - pz.followed, &answered);
+        else curve = (CurveStep){0};
         // A jump of the curve's input that the virtual controller's own turn does not explain (the mouse's: its pitch
         // change less the follow's): a reset of the game's sensor processing. A mouse turn of any size is motion.
         // 0.3.4 took any change over 30 degrees for one, so a vertical flick of that much in a frame (750 counts at
         // 0.04 degrees per count, or fewer counts over a frame hitch) resynced.
         double own = pitch_at_read - pz.ctrl - (followed - pz.followed);
         int hold = mgb_native_hold(1);
-        int jump = pz.valid && (hold ? fabs(step - own) > 30 : fabs(step) > 30);
+        int jump = pz.valid && !curve.ignored && (hold ? fabs(step - own) > 30 : fabs(step) > 30);
         int why = (!pz.valid ? MOUSE_NATIVE_NEW : 0) | (pz.valid && pz.cam != cam ? MOUSE_NATIVE_CAMERA : 0) |
                   (pz.valid && fabsf(now - pz.out) > 1e-5f ? MOUSE_NATIVE_WRITTEN : 0) |
                   (pz.valid && (base1 != pz.base1 || base2 != pz.base2) ? MOUSE_NATIVE_BASE : 0) |
@@ -526,7 +535,7 @@ static void pitch_curve(Cpu *c) {
         // The virtual controller follows the view, so its tilt stays the view's aim over the yaw's gain and never runs
         // into its own limit while the view is elsewhere: the turn asked for is what is left between the two after this
         // frame (the aim includes the frame's mouse turn, as the controller's pitch at the read does).
-        if (keep) input_mouse_gyro_follow((resync ? seen : pz.target) / yaw_gain - pitch_at_read);
+        if (keep) input_mouse_gyro_follow(answered ? (resync ? seen : pz.target) / yaw_gain - pitch_at_read : 0);
         // the bench: how far the view would move in a frame that took the curve's result instead (a resync)
         if (mgb_on()) dbg.latent = (float)(view_pitch(c, cam, game) - pz.handed);
         pz.cam = cam, pz.out = out, pz.input = input, pz.base1 = base1, pz.base2 = base2, pz.valid = 1;
