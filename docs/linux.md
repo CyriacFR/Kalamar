@@ -1,8 +1,12 @@
 # Linux: current support and manual builds
 
-Kalamar's engine includes an x86-64 Linux backend using SDL3 and Vulkan. The main repository's launcher and install
-wizard are still Windows-only. The Windows download does not install a native Linux game. The Linux runtime notes
-inherited from the engine's original project describe TotK tests; they are not Splatoon 3 gameplay certification.
+Kalamar's engine includes an x86-64 Linux backend using SDL3 and Vulkan, and the launcher with its install wizard runs
+on x86-64 Linux too, as an experimental AppImage: a release carries `Kalamar_<version>_amd64.AppImage` beside the
+Windows programs. [The Linux launcher guide](../LINUX.md) says how to run it, what the wizard needs from your system
+(it uses the system's compiler and libraries and installs none of them) and how it differs from Windows (no
+self-update, sessions not encrypted). The Windows download does not install a native Linux game. The Linux runtime
+notes inherited from the engine's original project describe TotK tests; they are not Splatoon 3 gameplay
+certification.
 
 When Vulkan selects Mesa's llvmpipe software renderer, the engine draws into temporary uncompressed
 textures and copies the blocks back into 2D compressed textures. This avoids a fragment shader crash
@@ -12,10 +16,9 @@ Software rendering can still take minutes per frame during loading.
 
 See [memory-limited launches and software rendering](linux-memory.md) for constrained systems.
 
-The community [coffeecode3d Linux branch](https://github.com/coffeecode3d/Kalamar/tree/linux) has separate launcher,
-installer and AppImage work. See its [Linux guide](https://github.com/coffeecode3d/Kalamar/blob/linux/LINUX.md) for
-that branch's setup. Those changes are not merged into this repository. This guide does not verify its releases.
-The upstream requests are [Linux support #8](https://github.com/CyriacFR/Kalamar/issues/8) and
+The launcher port comes from the community [coffeecode3d Linux branch](https://github.com/coffeecode3d/Kalamar/tree/linux),
+merged here for 0.6.0. The rest of this page is the manual engine build, for those who build the game without the
+wizard. The upstream requests are [Linux support #8](https://github.com/CyriacFR/Kalamar/issues/8) and
 [build instructions #12](https://github.com/CyriacFR/Kalamar/issues/12).
 
 ## Requirements
@@ -55,8 +58,7 @@ The ExeFS directory must contain `main`, `sdk`, `rtld` and `main.npdm`. The RomF
 and its matching `index.json` in the engine's format: the one the engine's extraction tool (`tools/extract.py`) writes,
 since the build refuses an index that does not record a verified extraction. See
 "Building Splatoon 3" in [the engine's building notes](../engine/docs/building.md) for that input contract. Extraction
-and update merging are separate from the commands below; this is not a Linux replacement for the Windows install
-wizard.
+and update merging are separate from the commands below; the install wizard of the Linux launcher does them for you.
 
 Experimental support for a newer game version must use its own target, matching inputs and work directory. A
 Windows gameplay result does not establish that target's Linux compatibility.
@@ -113,6 +115,12 @@ translator or these commands end to end on Linux for this page. The Linux backen
 original project with its own game only (see the engine's Linux notes). Bare-metal Linux, Steam Deck, GPU
 presentation, controls, audio and gameplay are unverified for Splatoon 3, and the package list above was not
 installed from scratch.
+
+For the launcher, CI runs its Rust tests and clippy on Linux as on Windows, and the release workflow builds the
+AppImage. Contributors have opened its window on Ubuntu (WSL2 and a native install) and played one private match
+with an experimental 12.0.0 build (in [#63](https://github.com/CyriacFR/Kalamar/pull/63)); a full 12.0.1 install by
+the wizard and a match on Linux are still unreported. Please report one in
+[#8](https://github.com/CyriacFR/Kalamar/issues/8).
 
 For a report, give the distribution, kernel, desktop/session type, GPU/driver, game target and the first failing
 command. Distinguish a missing dependency, failed build, failed Vulkan-device probe and gameplay failure. Use

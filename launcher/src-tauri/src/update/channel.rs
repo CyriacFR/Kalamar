@@ -6,6 +6,10 @@
 //! - `src-tauri/update-keys.txt`: the minisign public keys that may sign a release manifest, one per line (the base64
 //!   line of a `minisign.pub`): the maintainers' current key first, then the backup key kept offline for a rotation. Read
 //!   only when the repository is set; the build fails if it is set with no valid key.
+//!
+//! Only Windows builds update themselves: a release's signed manifest lists Windows programs (`Kalamar.exe` and its
+//! installer), which a Linux launcher must never download in place of itself. A Linux build has no update feature even
+//! when a repository is named; it is updated by downloading the new AppImage.
 
 use super::manifest;
 use super::net::Source;
@@ -17,7 +21,7 @@ pub const KEYS: &str = env!("KALAMAR_UPDATE_KEYS");
 
 /// The configured source, or `None` (no update feature in this build).
 pub fn source() -> Option<Source> {
-    if REPO.is_empty() || !manifest::valid_repo(REPO) {
+    if !cfg!(windows) || REPO.is_empty() || !manifest::valid_repo(REPO) {
         return None;
     }
     let keys = manifest::parse_keys(KEYS).ok().filter(|k| !k.is_empty())?;
@@ -42,6 +46,8 @@ mod tests {
         if REPO.is_empty() {
             assert!(source().is_none());
             assert!(KEYS.is_empty());
+        } else if !cfg!(windows) {
+            assert!(source().is_none(), "a Linux build never replaces itself with a release's Windows programs");
         } else {
             assert!(source().is_some_and(|s| !s.keys.is_empty() && s.repo == REPO));
         }

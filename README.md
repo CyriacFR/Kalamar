@@ -52,7 +52,8 @@ Experimental, and tested on few machines. What that means today:
 | Spectators | measured by the engine with copies on one PC; not verified end to end with a server |
 | Matches with more than two players | **not verified** |
 | AMD graphics cards | **not verified** with this game (a crash at load and graphical defects were reported on one) |
-| Intel graphics, Windows on ARM, Linux | not tested (Windows on ARM is refused by the wizard; Linux is not offered) |
+| Intel graphics, Windows on ARM | not tested (Windows on ARM is refused by the wizard) |
+| Linux x86-64 launcher and wizard (AppImage, [LINUX.md](LINUX.md)) | experimental: the launcher opens and its tests pass; a full 12.0.1 install and a match are **not verified** |
 | OAuth logins (Discord, Google...) on a community server | tested against local stand-ins only, never against the real providers |
 
 Requirements: Windows 10 or 11 x64, an x86-64-v2 CPU or newer (AVX2 optional), a graphics card with Vulkan 1.3 and
@@ -82,15 +83,15 @@ What the launcher does about each, and the other remaining risks:
 **Players.** Download the launcher from the [releases page](https://github.com/CyriacFR/Kalamar/releases) (the
 portable `Kalamar.exe` or the installer), start it, and let its install wizard ask for your three files (the game, its
 12.0.1 update, your console's keys file) and build the game. Then press **Play**. Step by step:
-[docs/getting-started.md](docs/getting-started.md).
+[docs/getting-started.md](docs/getting-started.md). On Linux, the experimental AppImage of the same page:
+[LINUX.md](LINUX.md).
 
-**Building from source.** The launcher builds on Windows only: the prerequisites and the commands are in
+**Building from source.** The launcher builds on Windows: the prerequisites and the commands are in
 [CONTRIBUTING.md](CONTRIBUTING.md#building-and-testing-the-launcher) (`npm ci`, then `npm run tauri build` in
-`launcher/`). The engine is not built by hand for playing: the launcher's wizard builds the game from your files;
-building the engine yourself is described in [engine/docs/building.md](engine/docs/building.md). Linux: the engine's
-runtime builds and runs there ([engine/docs/building.md](engine/docs/building.md#linux-in-progress), in progress), but
-the launcher and its install wizard do not yet. [The Linux guide](docs/linux.md) covers the manual engine build,
-its input requirements and validation limits, and links the separate community launcher port.
+`launcher/`), and on Linux as an AppImage ([LINUX.md](LINUX.md)). The engine is not built by hand for playing: the
+launcher's wizard builds the game from your files; building the engine yourself is described in
+[engine/docs/building.md](engine/docs/building.md). [The Linux guide](docs/linux.md) covers the Linux status, the
+manual engine build, its input requirements and validation limits.
 
 **Developers.** On Windows with Node.js 24, Rust (stable, MSVC) and Python 3:
 

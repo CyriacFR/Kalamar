@@ -2,7 +2,8 @@
 
 The desktop launcher of Kalamar, an unofficial fan project. It builds a native version of a game on the player's PC
 from the player's own copy, starts it, and is the client of independent community servers. It ships no game file and
-sends no telemetry. Tauri 2 (Rust) + Vite + React + TypeScript; Windows.
+sends no telemetry. Tauri 2 (Rust) + Vite + React + TypeScript; Windows, and Linux x86-64 as an experimental AppImage
+([LINUX.md](../LINUX.md)).
 
 The project as a whole (what it is, what is not included, how players install it) is described in the
 [repository's README](../README.md). This page is for people who work on the launcher.

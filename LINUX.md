@@ -10,12 +10,18 @@ from those files.
 
 ## The AppImage
 
-From a folder containing only the downloaded AppImage, run the commands below. The AppImage contains the launcher. The installer builds the game locally from your own files.
+A release on the [releases page](https://github.com/CyriacFR/Kalamar/releases) carries `Kalamar_<version>_amd64.AppImage`
+beside the Windows programs, and `SHA256SUMS`. Download both into a folder containing nothing else and run the commands
+below there. The AppImage contains the launcher. The installer builds the game locally from your own files.
 
 ```sh
+sha256sum -c --ignore-missing SHA256SUMS
 chmod +x Kalamar_*_amd64.AppImage
 ./Kalamar_*_amd64.AppImage
 ```
+
+The AppImage is not covered by the release's signature (the signed manifest lists the Windows programs the Windows
+launcher updates itself with): `SHA256SUMS` only tells you that the download is the file of the release.
 
 The launcher keeps its data in `$XDG_DATA_HOME/dev.kalamar.launcher` (`~/.local/share/dev.kalamar.launcher`), or in
 `KALAMAR_DATA` when that is set. For a throwaway profile, set `KALAMAR_APPDATA` as the contributors' guide says.
@@ -28,7 +34,8 @@ The launcher keeps its data in `$XDG_DATA_HOME/dev.kalamar.launcher` (`~/.local/
   packages. The launcher installs none of them: the plan lists what is missing with the package names to install, and
   the wizard stops with that list rather than changing your system.
 - **Python** is a virtual environment in the install folder (`work/venv`), from the system's `python3`, with the pinned
-  packages of `tools/requirements-installer.txt` from PyPI.
+  packages of `tools/requirements-installer.txt` from PyPI. pip installs only wheels whose SHA-256 the launcher
+  carries (`--require-hashes`, `installer/portable.rs`), as the Windows wizard checks each download.
 - **hactool and the shader translator** are built from the engine sources on first install (`build_hactool.py`,
   `build_xlate.py`), since the prebuilt pair the Windows launcher carries is a Windows binary. This is why Git and the
   .NET 10 SDK are required. The release workflow can bundle Linux prebuilts later without changing the wizard.
@@ -40,7 +47,8 @@ The launcher keeps its data in `$XDG_DATA_HOME/dev.kalamar.launcher` (`~/.local/
 - **Community sessions**: the login tokens of a server (`online/<id>/session.dat` in the data folder) are not encrypted
   here (on Windows they are, with DPAPI); the file is readable and writable by your user only (mode 0600). Whoever can
   read your files as you, or a backup of them, can use the session until you log out.
-- **Self-update** stays off in this build (no update repository is named): update by downloading the new AppImage.
+- **Self-update** does not exist on Linux, even in a release build: the release's signed manifest lists Windows
+  programs, which a Linux launcher must not install in place of itself. Update by downloading the new AppImage.
 
 ## Requirements (Arch, as an example)
 
@@ -71,6 +79,10 @@ npm ci
 npx tauri build --bundles appimage
 # the file is in src-tauri/target/release/bundle/appimage/
 ```
+
+Without FUSE (a container, some CI runners), set `APPIMAGE_EXTRACT_AND_RUN=1` for the build. The release workflow
+(`.github/workflows/release.yml`) builds the release's AppImage this way on Ubuntu 24.04, and CI runs the launcher's
+Rust tests and clippy on Linux (`.github/workflows/launcher.yml`).
 
 To run the wizard without its window (useful on a headless machine, or to keep the full log):
 

@@ -136,27 +136,20 @@ fn top_windows() -> Vec<(isize, u32, String)> {
 /// Asks the game of `exe` to close the way its window's close button does (`WM_CLOSE`: the game then ends by itself).
 /// The window is the one of the started process `pid`, else one of another process whose image is exactly `exe` (the
 /// game that restarted itself), never the second local player's. `true` when a close request was posted; nothing is
-/// terminated here.
+/// terminated here. Linux sends `SIGTERM` instead (`launch::request_close`).
+#[cfg(windows)]
 pub fn request_close(pid: Option<u32>, exe: &std::path::Path) -> bool {
-    #[cfg(windows)]
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    let mut pids = crate::installer::sys::pids_of_image(exe);
+    if let Some(p) = pid
+        && !pids.contains(&p)
     {
-        use windows_sys::Win32::Foundation::HWND;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
-        let mut pids = crate::installer::sys::pids_of_image(exe);
-        if let Some(p) = pid
-            && !pids.contains(&p)
-        {
-            pids.push(p);
-        }
-        let Some(h) = pick_window(&top_windows(), pid, &pids) else { return false };
-        // SAFETY: a plain message post to a window handle just enumerated.
-        unsafe { PostMessageW(h as HWND, WM_CLOSE, 0, 0) != 0 }
+        pids.push(p);
     }
-    #[cfg(not(windows))]
-    {
-        let _ = (pid, exe);
-        false
-    }
+    let Some(h) = pick_window(&top_windows(), pid, &pids) else { return false };
+    // SAFETY: a plain message post to a window handle just enumerated.
+    unsafe { PostMessageW(h as HWND, WM_CLOSE, 0, 0) != 0 }
 }
 
 /// Restores (if minimized) and focuses the game's window. `true` when a window was found.

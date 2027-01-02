@@ -285,10 +285,10 @@ impl Run {
             self.progress(StepId::Python, Some(0.1), Some("venv".into()), None);
             let args: Vec<String> = vec!["-m".into(), "venv".into(), s(&venv), "--clear".into()];
             self.exec_ok(StepId::Python, &base, &args, &root, "python", &mut |_, _| {})?;
-            let req = self.lay.src().join("tools").join("requirements-installer.txt");
-            if !req.is_file() {
-                return Err(Fail::io("requirements-installer.txt", std::io::Error::from(std::io::ErrorKind::NotFound)));
-            }
+            // The versions of tools/requirements-installer.txt, each with the hashes of its wheels (portable::LINUX_WHEELS):
+            // pip installs nothing else, as the Windows step checks each wheel's SHA-256.
+            let req = self.lay.work().join("requirements-linux.txt");
+            std::fs::write(&req, portable::linux_requirements()).map_err(|e| Fail::io("requirements-linux.txt", e))?;
             self.progress(StepId::Python, Some(0.4), Some("pip".into()), None);
             let args = vec![
                 "-m".into(),
@@ -298,6 +298,7 @@ impl Run {
                 "--disable-pip-version-check".into(),
                 "--only-binary".into(),
                 ":all:".into(),
+                "--require-hashes".into(),
                 "-r".into(),
                 s(&req),
             ];
