@@ -81,6 +81,99 @@ pub const WHEELS: [Pin; 5] = [
     },
 ];
 
+/// Linux: the packages of `tools/requirements-installer.txt` that pip installs into `work/venv` from PyPI, with the
+/// SHA-256 of every wheel it may choose on x86-64 Linux for CPython 3.14 and later (glibc and musl, the free-threaded
+/// builds, the abi3 and pure-Python wheels), as PyPI publishes them. pip refuses any other file (`--require-hashes`).
+/// lz4 4.4.5 publishes no wheel for CPython 3.15: such a system needs a newer pin there.
+pub const LINUX_WHEELS: [(&str, &str, &[&str]); 6] = [
+    (
+        "numpy",
+        "2.5.4",
+        &[
+            "d549420b8858885cea8838a727842249218b9c1da24dd517e25c9c7a948310a3", // cp314-cp314-manylinux_2_27
+            "4e263278bfb5ee6409db8aedbc4cc32973b1b82bc1e8d3c668551d04d83a7e37", // cp314-cp314-musllinux_1_2
+            "c9b80cdf5cedba0e90d93fa5f9a333c4d65bd545cd669b71bb97ce2b703c9d73", // cp314-cp314t-manylinux_2_27
+            "64f9c9878c1938476365e11ccfb6b770f3b9e5f045ccddc514235041e6959365", // cp314-cp314t-musllinux_1_2
+            "56733449d2544178beaa4545cee357370440cf056c197f9c7bfb19dbfdd0e86d", // cp315-cp315-manylinux_2_27
+            "b1185012870173de7ae33d370bd45b1cf5baee747ea4b97036b65f4e93016877", // cp315-cp315-musllinux_1_2
+            "80d6ef6e8620eb2c2b4c4caad50b5935d6db3cde2d51581b55dcc79e14016d1d", // cp315-cp315t-manylinux_2_27
+            "0f02a46e49cfb6c73bdb7aea1c0d3461dbae9aba613542b65f657cd3d17b9fab", // cp315-cp315t-musllinux_1_2
+        ],
+    ),
+    (
+        "lz4",
+        "4.4.5",
+        &["0bba042ec5a61fa77c7e380351a61cb768277801240249841defd2ff0a10742f"], // cp314-cp314-manylinux_2_17
+    ),
+    (
+        "cryptography",
+        "50.0.2",
+        &[
+            "ee247f5c245c9a2fe7c8e2214e295918838e44e00a45a6718451e4004219e767", // cp39-abi3-manylinux_2_17
+            "f21e8a22c8605750c7af886bab299a363721264061b4ac0a30efb73cfd58efc5", // cp39-abi3-manylinux_2_28
+            "1981f1db4630889b9ef7803fadef12b056f428cb6b85c27ba57b774793b6093c", // cp39-abi3-manylinux_2_34
+            "ce47f66801c20ec6c6632453bb5960fe38939e9306970b48b3a5a26de7745d94", // cp39-abi3-musllinux_1_2
+            "630ebfea3bf689d075f82316324ff7433dc447fe6bc1bfc76524b74b4a9567d2", // cp311-abi3-manylinux_2_17
+            "4061c0079120205fb760c58acab6443e217307dcf05e3702cf970e0689972856", // cp311-abi3-manylinux_2_28
+            "9dab55f57c74c3cad24c323bacbbd04be4705ba6eb0d92e920b1fc4837ed5079", // cp311-abi3-manylinux_2_34
+            "85d0d9a31b9098e98534226d5686b47264b95e62ce459dc2e62fdfc809f9fe93", // cp311-abi3-musllinux_1_2
+            "ab50ee449bf968271e820086f10a33d101dd060370abc10bcd22279be2656539", // cp314-cp314t-manylinux_2_17
+            "241449bf940a5d27309bd317e6f9a2af6932113818bb2b8f5c59ddc7ef16da18", // cp314-cp314t-manylinux_2_28
+            "828d49b0ff5a0e3975865571c5d91dbbdd0d38d8289b249a163e9425413a5e05", // cp314-cp314t-manylinux_2_34
+            "8c71ba2cd31fc93748c38e1b613200ff1c2665cbfd5341fe3a61cfde35a1430e", // cp314-cp314t-musllinux_1_2
+            "f2f9bd7f90c64fe89253f0a2c05e3c4856072660429ce8831b4235bf29403a67", // cp315-abi3.abi3t-manylinux_2_17
+            "58a0c478eeca76fe5e07993c5a0703def34a6dc6a0cda4f5564639b33112ffe7", // cp315-abi3.abi3t-manylinux_2_28
+            "e105ab60406787da31fccc883fc0f733af1efd78f0136a4599692c4083a73d0c", // cp315-abi3.abi3t-manylinux_2_34
+            "c71be1cbfa5cd9a41ee452acf1eccd82b2c05950358b106ec8ceb83411d1a020", // cp315-abi3.abi3t-musllinux_1_2
+        ],
+    ),
+    (
+        "cffi",
+        "2.1.1",
+        &[
+            "b0431303acaea1089ad4b3e9ce4e6518193def1118d4073ca848635ee4ea2e96", // cp314-cp314-manylinux_2_17
+            "5c58fe613dc5e5336357eff555824a314d8e43282600435c8d1cb6a7a2fedd13", // cp314-cp314-musllinux_1_2
+            "51b31d1c98274844cfd7838ce00bfc27c7423a4dc00fc0772fc3331c2cc90676", // cp314-cp314t-manylinux_2_17
+            "25792eac27877609e7bb06d42ff88278a6624fff2ba9bbb523c09616b117e80f", // cp314-cp314t-musllinux_1_2
+            "aeae0e330c9f6acd681f647d46cefd30c29f93e3392882e792e82080c9691399", // cp315-cp315-manylinux_2_17
+            "cc572dace3f60ef98d7b12ff411d20f5362feb31a0439eab0085bbfd349982d7", // cp315-cp315-musllinux_1_2
+            "363e05fa78e15116c3c32c210ee36884fd6b9afa6d440e47112c3bd511d64cb6", // cp315-cp315t-manylinux_2_17
+            "7da0c5eff80f0197f3b3d1232ec5a682a9325f4ae9016a78f5f5ca35f9ced1f5", // cp315-cp315t-musllinux_1_2
+        ],
+    ),
+    (
+        "pycparser",
+        "3.11",
+        &["51d5a8ba2be0bbe440b99d2112604c95bbbc3c2748a64260186c541e1729cd80"], // py3-none-any
+    ),
+    (
+        "fonttools",
+        "4.68.0",
+        &[
+            "cbb63b26d33acc3eb61f544c22a0cadbe01682fc064b266bb0e33fa66cea853f", // cp314-cp314-manylinux_2_17
+            "3b9b87645bcdbfc3f30240e2758a37bbef4fdd0f708683b2bfceb60975d63e59", // cp314-cp314-musllinux_1_2
+            "fe80d05dd85e6ac58d0cd4fa10ddb96252a6f1046ee0fd00cd1d48f0c25921ac", // cp314-cp314t-manylinux_2_17
+            "fde43b9785c7f105aa563b6b5481edabea4ab6be7d9ef14ff4d76225950923e8", // cp314-cp314t-musllinux_1_2
+            "b65c2f3c4449383429507a7e1b372bd759f60a2df8ddc8d6c1cf9010585576b1", // cp315-cp315-manylinux_2_17
+            "1dde2f0ec3fd0fb43cf818593b38a8202eb7f3b59cae86289a8b19fbf6f6313b", // cp315-cp315-musllinux_1_2
+            "9fee5880486c3fd6f45f5a1679a9f4291ae74e503d725de7f1e30efa2d627440", // cp315-cp315t-manylinux_2_17
+            "6e73d4b1526343b45bbafa9badc0396a49d902f9a1774666ed4244f1df717629", // cp315-cp315t-musllinux_1_2
+            "d76f8fdcb6936f5e1045a0c9dd721a4bf11112e60d1e243bfa1d39f06a8b3104", // py3-none-any
+        ],
+    ),
+];
+
+/// The requirements file pip installs on Linux: [`LINUX_WHEELS`], one `name==version --hash=sha256:...` line each.
+pub fn linux_requirements() -> String {
+    LINUX_WHEELS
+        .iter()
+        .map(|(name, version, hashes)| {
+            let hashes: String = hashes.iter().map(|h| format!(" --hash=sha256:{h}")).collect();
+            format!("{name}=={version}{hashes}\n")
+        })
+        .collect()
+}
+
 pub const LLVM_VERSION: &str = "20261020";
 pub const LLVM_MINGW: Pin = Pin {
     name: "llvm-mingw-20261020-ucrt-x86_64.zip",
@@ -844,6 +937,28 @@ pub fn prefetch(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Linux pins are the packages and versions of the runtime source the launcher carries, each with well-formed
+    /// hashes: a version changed there without new hashes here would make every Linux install fail at pip.
+    #[test]
+    fn linux_pins_are_the_shipped_requirements() {
+        let files = super::super::bundle::read_archive(super::super::bundle::embedded().0).unwrap();
+        let (_, req) = files.iter().find(|(p, _)| p == "tools/requirements-installer.txt").expect("tools/requirements-installer.txt in the runtime source");
+        let mut shipped: Vec<String> = String::from_utf8_lossy(req).lines().map(|l| l.split('#').next().unwrap_or("").trim().to_lowercase()).filter(|l| !l.is_empty()).collect();
+        let mut pinned: Vec<String> = LINUX_WHEELS.iter().map(|(n, v, _)| format!("{n}=={v}")).collect();
+        shipped.sort();
+        pinned.sort();
+        assert_eq!(pinned, shipped);
+        let mut all: Vec<&str> = LINUX_WHEELS.iter().flat_map(|(_, _, h)| h.iter().copied()).collect();
+        assert!(all.iter().all(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))));
+        let n = all.len();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), n, "a hash is listed twice");
+        let text = linux_requirements();
+        assert_eq!(text.lines().count(), LINUX_WHEELS.len());
+        assert!(text.lines().zip(LINUX_WHEELS).all(|(l, (n, v, h))| l.starts_with(&format!("{n}=={v} --hash=sha256:")) && l.matches("--hash=").count() == h.len()));
+    }
 
     /// A ZIP written the plain way (stored or deflated members, central directory, end record).
     fn make_zip(members: &[(&str, &[u8], bool)]) -> Vec<u8> {
