@@ -69,7 +69,9 @@ request. Crash reporting, analytics, remote configuration and automatic download
 
 ## Prerequisites
 
-Development happens on **Windows 10 or 11, x64** (the launcher is a Windows app; the engine builds for Windows).
+Development happens on **Windows 10 or 11, x64** (the launcher is a Windows app; the engine builds for Windows). The
+launcher also builds and runs on Linux x86-64, experimentally, and CI runs its Rust tests and clippy there too: the
+Linux prerequisites and commands are in [LINUX.md](LINUX.md).
 
 | Tool | Version | For |
 |---|---|---|

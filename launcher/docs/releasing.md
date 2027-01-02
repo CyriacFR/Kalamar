@@ -6,7 +6,8 @@ signed by a key compiled into the launcher, names that repository, a version hig
 exact size and SHA-256 of the file downloaded.
 
 A build that names no repository (the default, every development build) has no update feature at all: nothing in the
-interface, no network access.
+interface, no network access. Neither has a Linux build, whatever it names (`channel.rs`): the signed manifest lists
+Windows programs only, and the Linux AppImage is updated by downloading the next one.
 
 - Code: `src-tauri/src/update/` (`channel.rs` configuration, `check.rs` the API, `net.rs` hosts and downloads,
   `manifest.rs` signature and manifest, `apply.rs` replacement and roll-back), `src/update/` (`store.ts` the
@@ -236,8 +237,12 @@ tag only when the repository variable `KALAMAR_RELEASE_CI` is `enabled`. What it
 2. builds with `npm run tauri:release` and `KALAMAR_UPDATE_REPO` set to the repository (and
    `KALAMAR_DISCORD_CLIENT_ID` from the repository variable of that name, when set; otherwise the id of
    `src-tauri/discord-app-id.txt`: the id is public);
-3. writes `kalamar-release.json` (`release_sign manifest`), `RELEASE-NOTES.txt` and `SHA256SUMS`, keeps them as a
-   workflow artifact, and creates a **draft** release with them.
+3. writes `kalamar-release.json` (`release_sign manifest`) and `RELEASE-NOTES.txt`, and keeps them as a workflow
+   artifact;
+4. builds the experimental Linux launcher, `Kalamar_<version>_amd64.AppImage` (`npx tauri build --bundles appimage` on
+   Ubuntu 24.04, no update repository: [LINUX.md](../../LINUX.md)), kept as a second artifact. It is not in the
+   manifest, so the signature does not cover it;
+5. writes `SHA256SUMS` of every file of both, and creates a **draft** release with them.
 
 It never signs. Two ways to sign a release built this way, with their risks:
 
